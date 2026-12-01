@@ -1,0 +1,16 @@
+project_id = "hireloom"
+
+[auth]
+site_url = "http://127.0.0.1:8765"
+
+[auth.email]
+enable_confirmations = true
+otp_length = 6
+
+[auth.email.template.confirmation]
+subject = "Your Hireloom confirmation code"
+content_path = "./supabase/confirmation-email-template.html"
+
+[auth.email.template.recovery]
+subject = "Your Hireloom password reset code"
+content_path = "./supabase/recovery-email-template.html"

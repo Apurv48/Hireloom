@@ -382,7 +382,7 @@ function renderView() {
     case 'saved': return renderSavedJobs();
     case 'settings': return renderSettings();
     case 'plans': return renderPlans();
-    case 'login': return authMode==='signup'?renderSignup():authMode==='forgot'?renderForgot():authMode==='verify'?renderVerify():authMode==='reset'?renderReset():renderLogin();
+    case 'login': return authMode==='signup'?renderSignup():authMode==='forgot'?renderForgot():(authMode==='verify'||authMode==='confirm-signup')?renderVerify():authMode==='reset'?renderReset():renderLogin();
     default: return renderChat();
   }
 }
@@ -403,15 +403,30 @@ function renderForgot() {
   return `<section class="logged-out-wrap">${authBrandHtml()}<div class="card logged-out-card"><span class="eyebrow">Account recovery</span><h1>Forgot your password?</h1><p class="subhead">Enter the email for your account and we will email you a one-time code to confirm it is you.</p>${authMessageHtml()}<form id="forgot-form" class="login-form"><div class="field"><label for="forgot-email">Email</label><input id="forgot-email" name="email" type="email" value="${esc(authDraft.email||authData.lastEmail)}" placeholder="you@example.com" autocomplete="email" required /></div><button class="primary-button login-submit">Send code</button></form><p class="login-switch">Remembered it? <button class="text-button" data-action="show-login">Back to log in</button></p><p class="login-note">The code works once and expires after a short time. If nothing arrives, check your spam folder or try again in a few minutes.</p></div></section>`;
 }
 function renderVerify() {
+  const signup=authMode==='confirm-signup';
   const email=authDraft.email||authData.lastEmail;
-  return `<section class="logged-out-wrap">${authBrandHtml()}<div class="card logged-out-card"><span class="eyebrow">Account recovery</span><h1>Enter your code</h1><p class="subhead">We emailed a one-time code to <strong>${esc(email)}</strong>. Enter it below to continue.</p>${authMessageHtml()}<form id="verify-form" class="login-form"><div class="field"><label for="verify-code">One-time code</label><input id="verify-code" name="code" class="otp-input" inputmode="numeric" maxlength="12" autocomplete="one-time-code" placeholder="123456" required autofocus /></div><button class="primary-button login-submit">Verify code</button></form><p class="login-switch">Didn’t get it? <button class="text-button" data-action="resend-code">Send a new code</button> · <button class="text-button" data-action="show-forgot">Use a different email</button></p><p class="login-note">Only the most recent code works. Check your spam folder if it does not arrive within a minute or two.</p></div></section>`;
+  return `<section class="logged-out-wrap">${authBrandHtml()}<div class="card logged-out-card">
+    <span class="eyebrow">${signup?'Account signup':'Account recovery'}</span>
+    <h1>${signup?'Confirm your email':'Enter your code'}</h1>
+    <p class="subhead">Enter the ${signup?'six-digit signup confirmation':'password reset'} code from the email sent to <strong>${esc(email)}</strong>.</p>
+    <div id="code-feedback" aria-live="polite">${authMessageHtml()}</div>
+    <form id="verify-form" class="login-form" method="post">
+      <div class="field"><label for="verify-code">One-time code</label>
+        <input id="verify-code" name="code" class="otp-input" type="text" inputmode="numeric" autocomplete="one-time-code" ${signup?'pattern="[0-9]{6}" title="Enter exactly six digits"':''} required autofocus />
+      </div>
+      <button class="primary-button login-submit">${signup?'Confirm email':'Verify code'}</button>
+    </form>
+    <p class="login-switch">Didn’t get it? <button class="text-button" data-action="${signup?'resend-signup-code':'resend-code'}">Send a new code</button> ·
+      <button class="text-button" data-action="${signup?'show-login':'show-forgot'}">${signup?'Back to log in':'Use a different email'}</button></p>
+    <p class="login-note">Use the latest code in your inbox. Check your spam folder if it does not arrive.</p>
+  </div></section>`;
 }
 function renderReset() {
   return `<section class="logged-out-wrap">${authBrandHtml()}<div class="card logged-out-card"><span class="eyebrow">Account recovery</span><h1>Choose a new password</h1><p class="subhead">Your code was verified. Pick a new password for your Hireloom account.</p>${authMessageHtml()}<form id="reset-form" class="login-form"><div class="field"><label for="reset-password">New password</label><div class="password-input"><input id="reset-password" name="password" type="password" minlength="8" autocomplete="new-password" required /><button type="button" data-action="toggle-password" data-id="reset-password">Show</button></div><small>Use at least 8 characters.</small></div><div class="field"><label for="reset-confirm">Confirm new password</label><div class="password-input"><input id="reset-confirm" name="confirm" type="password" minlength="8" autocomplete="new-password" required /><button type="button" data-action="toggle-password" data-id="reset-confirm">Show</button></div></div><button class="primary-button login-submit">Update password</button></form><p class="login-switch"><button class="text-button" data-action="cancel-reset">Cancel</button></p></div></section>`;
 }
 
 function renderSignup() {
-  return `<section class="logged-out-wrap"><a class="brand logged-out-brand" href="#"><span class="brand-mark"><span></span><span></span><span></span><span></span></span><span>hireloom</span></a><div class="card logged-out-card"><span class="eyebrow">Start your search</span><h1>Create your account</h1><p class="subhead">${cloud.enabled?'Create your Hireloom account.':'Set up a local Hireloom demo account.'}</p>${authMessage?`<p class="auth-message${authMessage.startsWith('✓')?' info':''}">${esc(authMessage)}</p>`:''}<form id="signup-form" class="login-form" method="post" autocomplete="on"><div class="field"><label for="signup-name">Full name</label><input id="signup-name" name="name" value="${esc(authDraft.name)}" autocomplete="name" required /></div><div class="field"><label for="signup-email">Email</label><input id="signup-email" name="email" type="email" value="${esc(authDraft.email||authData.lastEmail)}" placeholder="you@example.com" autocomplete="username" required /></div><div class="field"><label for="signup-password">Password</label><div class="password-input"><input id="signup-password" name="password" type="password" minlength="8" autocomplete="new-password" required /><button type="button" data-action="toggle-password" data-id="signup-password">Show</button></div><small>Use at least 8 characters.</small></div><div class="field"><label for="signup-confirm">Confirm password</label><div class="password-input"><input id="signup-confirm" name="confirm" type="password" minlength="8" autocomplete="new-password" required /><button type="button" data-action="toggle-password" data-id="signup-confirm">Show</button></div></div><label class="consent-row"><input type="checkbox" name="localConsent" required /> <span>${cloud.enabled?'I agree that Hireloom stores my profile, searches and CV in my account so I can use them on any device.':'I understand this demo saves my profile and a password hash in this browser.'}</span></label><button class="primary-button login-submit" type="submit">Create account</button></form><p class="login-switch">Already have an account? <button class="text-button" data-action="show-login">Log in</button></p><p class="login-note">${cloud.enabled?'You may need to confirm your email address before logging in. If you forget your password you can reset it with a code sent to your email from the login page.':'This creates a local demo account only. There is no email verification or account recovery.'}</p></div></section>`;
+  return `<section class="logged-out-wrap"><a class="brand logged-out-brand" href="#"><span class="brand-mark"><span></span><span></span><span></span><span></span></span><span>hireloom</span></a><div class="card logged-out-card"><span class="eyebrow">Start your search</span><h1>Create your account</h1><p class="subhead">${cloud.enabled?'Create your Hireloom account.':'Set up a local Hireloom demo account.'}</p>${authMessage?`<p class="auth-message${authMessage.startsWith('✓')?' info':''}">${esc(authMessage)}</p>`:''}<form id="signup-form" class="login-form" method="post" autocomplete="on"><div class="field"><label for="signup-name">Full name</label><input id="signup-name" name="name" value="${esc(authDraft.name)}" autocomplete="name" required /></div><div class="field"><label for="signup-email">Email</label><input id="signup-email" name="email" type="email" value="${esc(authDraft.email||authData.lastEmail)}" placeholder="you@example.com" autocomplete="username" required /></div><div class="field"><label for="signup-password">Password</label><div class="password-input"><input id="signup-password" name="password" type="password" minlength="8" autocomplete="new-password" required /><button type="button" data-action="toggle-password" data-id="signup-password">Show</button></div><small>Use at least 8 characters.</small></div><div class="field"><label for="signup-confirm">Confirm password</label><div class="password-input"><input id="signup-confirm" name="confirm" type="password" minlength="8" autocomplete="new-password" required /><button type="button" data-action="toggle-password" data-id="signup-confirm">Show</button></div></div><label class="consent-row"><input type="checkbox" name="localConsent" required /> <span>${cloud.enabled?'I agree that Hireloom stores my profile, searches and CV in my account so I can use them on any device.':'I understand this demo saves my profile and a password hash in this browser.'}</span></label><button class="primary-button login-submit" type="submit">Create account</button></form><p class="login-switch">Already have an account? <button class="text-button" data-action="show-login">Log in</button></p><p class="login-note">${cloud.enabled?'We’ll email you a six-digit code. Confirm your email before logging in.':'This creates a local demo account only. There is no email verification or account recovery.'}</p></div></section>`;
 }
 
 function postingAge(job) {
@@ -876,6 +891,11 @@ async function cloudLogin(formData) {
   authData.lastEmail=email;saveAuth();
   const button=$('.login-submit');if(button){button.disabled=true;button.textContent='Logging in…';}
   const result=await cloud.signIn(email,password);
+  if(result.needsConfirmation){
+    authDraft={name:'',email};authMode='confirm-signup';
+    authMessage='Your email still needs confirmation. Enter your code or request a new one.';
+    render();return;
+  }
   if(result.error){authMessage=result.error;render();return;}
   offerBrowserCredential(email,password,result.user?.name,formData.get('savePassword')==='on');
   await enterCloudWorkspace(result.user);
@@ -891,9 +911,23 @@ async function cloudSignup(formData) {
   const result=await cloud.signUp(email,password,name);
   if(result.error){authMessage=result.error;render();return;}
   authData.lastEmail=email;saveAuth();
-  if(!result.signedIn){authMode='login';authMessage='✓ Account created. Check your email to confirm your address, then log in.';render();return;}
   offerBrowserCredential(email,password,name,formData.get('savePassword')==='on');
-  await enterCloudWorkspace(result.user,name);
+  authMode='confirm-signup';authMessage='';render();
+}
+async function resendSignupCode(button) {
+  button.disabled=true;
+  let message;
+  try {
+    const result=await cloud.resendSignupCode(authDraft.email);
+    message=result.error||'✓ Check your inbox for a new confirmation code.';
+  } catch {
+    message='Could not send the code. Check your connection and try again.';
+  }
+  if(button.isConnected){
+    authMessage=message;
+    $('#code-feedback').innerHTML=authMessageHtml();
+    if(!$('.login-submit').disabled)button.disabled=false;
+  }
 }
 const resetRequests=new Map();
 async function sendResetCode(email,button) {
@@ -915,8 +949,16 @@ async function cloudForgotPassword(formData) {
 }
 async function cloudVerifyCode(formData) {
   const email=authDraft.email||authData.lastEmail,code=String(formData.get('code')||'').replace(/\s+/g,'');
-  if(!/^\d{6,10}$/.test(code)){authMessage='Enter the numeric code from the email.';render();return;}
+  if(authMode!=='confirm-signup'&&!/^\d{6,10}$/.test(code)){authMessage='Enter the numeric code from the email.';render();return;}
   const button=$('.login-submit');if(button){button.disabled=true;button.textContent='Verifying…';}
+  if(authMode==='confirm-signup'){
+    document.querySelectorAll('.logged-out-card [data-action]').forEach(action=>{action.disabled=true;});
+    const result=await cloud.verifySignupCode(email,code);
+    if(result.error){authMessage=result.error;render();return;}
+    authMode='login';authMessage='✓ Email confirmed. Log in with your password.';
+    render();
+    return;
+  }
   const result=await cloud.verifyResetCode(email,code);
   if(result.error){authMessage=result.error;render();return;}
   authMode='reset';authMessage='';render();
@@ -1370,6 +1412,7 @@ document.addEventListener('click',(event)=>{
     case 'reload':window.location.reload();break;
     case 'show-signup':authDraft={name:'',email:$('#login-email')?.value||authData.lastEmail};authMode='signup';authMessage='';render();break;
     case 'show-forgot':if(!cloud.enabled){authMessage='Password recovery is available for cloud accounts. This demo account is stored in this browser.';render();break;}authDraft={name:'',email:$('#login-email')?.value||authData.lastEmail};authMode='forgot';authMessage='';render();break;
+    case 'resend-signup-code':resendSignupCode(action);break;
     case 'resend-code':sendResetCode(authDraft.email||authData.lastEmail,null);break;
     case 'cancel-reset':cloud.signOut().then(()=>{authMode='login';authMessage='';render();}).catch(()=>toast('Could not close the reset session. Please retry.','error'));break;
     case 'show-login':authData.lastEmail=$('#signup-email')?.value||authData.lastEmail;saveAuth();authMode='login';authMessage='';render();break;

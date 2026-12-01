@@ -17,6 +17,11 @@
   const options = { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false } };
   if (resilientFetch) options.global = { fetch: resilientFetch };
   const sb = lib.createClient(cfg.url, cfg.anonKey, options);
+  // Signup verification may issue a temporary session. Keep it separate from password login.
+  const signupAuth = lib.createClient(cfg.url, cfg.anonKey, {
+    ...options,
+    auth: { ...options.auth, persistSession: false, autoRefreshToken: false, storageKey: 'hireloom-signup' }
+  }).auth;
   const TABLE = 'user_data';
   const BUCKET = 'cvs';
   const MAX_CV_BYTES = 1024 * 1024; // keep in sync with server.py and supabase/schema.sql
@@ -58,7 +63,6 @@
   function friendly(error, fallback) {
     const text = String((error && error.message) || '');
     if (/invalid login credentials/i.test(text)) return 'That email and password do not match.';
-    if (/email not confirmed/i.test(text)) return 'Confirm your email address first: check your inbox for the link.';
     if (/already registered|already been registered/i.test(text)) return 'An account for this email already exists. Log in instead.';
     if (/same as the old|different from the old/i.test(text)) return 'Choose a new password that is different from your current one.';
     if (/session missing/i.test(text)) return 'Your reset session has expired. Request a new code.';
@@ -77,17 +81,50 @@
 
   cloud.signIn = async (email, password) => {
     const { data, error } = await sb.auth.signInWithPassword({ email, password });
+    if (error && (error.code === 'email_not_confirmed' || /email not confirmed/i.test(error.message))) {
+      return { needsConfirmation: true };
+    }
     return error ? { error: friendly(error, 'Could not log in.') } : { user: toUser(data.user) };
   };
 
   cloud.signUp = async (email, password, name) => {
-    const { data, error } = await sb.auth.signUp({ email, password, options: { data: { name } } });
+    const settings = await nativeFetch(cfg.url.replace(/\/$/, '') + '/auth/v1/settings', {
+      headers: { apikey: cfg.anonKey }, cache: 'no-store'
+    });
+    if (!settings.ok || (await settings.json()).mailer_autoconfirm !== false) {
+      return { error: 'Signup is temporarily unavailable because email verification could not be enabled.' };
+    }
+    const { data, error } = await signupAuth.signUp({ email, password, options: { data: { name } } });
     if (error) return { error: friendly(error, 'Could not create the account.') };
     // Supabase returns an obfuscated user with no identities when the email is already registered.
     if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
       return { error: 'An account for this email already exists. Log in instead.' };
     }
-    return { user: toUser(data.user), signedIn: !!data.session };
+    if (data.session) {
+      await signupAuth.signOut({ scope: 'local' });
+      return { error: 'Email verification is unavailable. Please contact Hireloom support.' };
+    }
+    return { ok: true };
+  };
+
+  cloud.resendSignupCode = async (email) => {
+    const { error } = await signupAuth.resend({ type: 'signup', email });
+    return error ? { error: friendly(error, 'Could not send the confirmation code.') } : { ok: true };
+  };
+
+  cloud.verifySignupCode = async (email, code) => {
+    if (!/^[0-9]{6}$/.test(code)) return { error: 'Enter the six-digit code from your signup email.' };
+    const { data, error } = await signupAuth.verifyOtp({ email, token: code, type: 'email' });
+    if (error) {
+      if (error.code === 'otp_expired' || /invalid.*(token|code)|expired/i.test(error.message)) {
+        return { error: 'That code is incorrect or has expired. Check it or request a new one.' };
+      }
+      return { error: friendly(error, 'Could not confirm the code. Please try again.') };
+    }
+    if (!data?.user?.id) return { error: 'Could not confirm your email. Please try again.' };
+    // The code confirms the address. The workspace uses only the main client's password session.
+    await signupAuth.signOut({ scope: 'local' }).catch(() => {});
+    return { ok: true };
   };
 
   // Password reset by one-time code. Supabase emails a numeric code (the "Reset Password" email template must

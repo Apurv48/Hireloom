@@ -40,6 +40,112 @@ def check_large_save_recovery(browser, base):
         context.close()
 
 
+def check_signup_confirmation(browser, base):
+    email = "candidate@example.org"
+    context = browser.new_context(bypass_csp=True)
+    try:
+        context.route("https://cdn.jsdelivr.net/**", lambda route: route.abort())
+        context.route("https://fonts.googleapis.com/**", lambda route: route.abort())
+        settings = {"mailer_autoconfirm": True}
+        context.route("**/auth/v1/settings", lambda route: route.fulfill(json=settings))
+        context.route("**/config.js", lambda route: route.fulfill(content_type="text/javascript", body="""
+          window.HIRELOOM_SUPABASE={url:location.origin,anonKey:'fixture'};
+          window.authCalls=[];
+          window.supabase={createClient:(_url,_key,options)=>{
+            const user={id:'signup-fixture',email:'candidate@example.org',user_metadata:{name:'Candidate'}};
+            let session=null;
+            return {
+              auth:{
+                onAuthStateChange(){}, getSession:async()=>({data:{session}}),
+                signUp:async args=>{authCalls.push(args);return {data:{user,session:null}};},
+                signInWithPassword:async args=>{
+                  if(!localStorage.getItem('fixture-confirmed'))return {error:{code:'email_not_confirmed'}};
+                  if(args.password!=='fixture-password')return {error:{message:'Invalid login credentials'}};
+                  session={user};return {data:{user,session}};
+                },
+                signOut:async()=>{session=null;return {};},
+                resend:async args=>{authCalls.push(args);return {};},
+                resetPasswordForEmail:async()=>({}),
+                verifyOtp:async args=>{
+                  authCalls.push(args);
+                  const signup=args.type==='email';
+                  if(args.email!==user.email||args.token!==(signup?'001234':'00123456'))
+                    return {error:{code:'otp_expired'}};
+                  if(signup){
+                    if(options.auth.persistSession)throw Error('Signup must not persist a workspace session');
+                    localStorage.setItem('fixture-confirmed','true');
+                  }
+                  session={user};return {data:{session,user}};
+                }
+              },
+              from:()=>({
+                select:()=>({eq:()=>({maybeSingle:async()=>({data:null})})}),
+                insert:row=>({select:()=>({maybeSingle:async()=>({data:{updated_at:row.updated_at}})})})
+              })
+            };
+          }};
+        """))
+        page = context.new_page()
+        page.goto(base)
+        # If the provider would silently confirm new accounts, block registration.
+        assert page.evaluate("async()=>!!(await HireloomCloud.signUp('candidate@example.org','fixture-password','Candidate')).error")
+        assert page.evaluate("authCalls.length") == 0
+        settings["mailer_autoconfirm"] = False
+        page.get_by_role("button", name="Create an account").click()
+        page.locator("#signup-name").fill("Candidate")
+        page.locator("#signup-email").fill(email)
+        page.locator("#signup-password").fill("fixture-password")
+        page.locator("#signup-confirm").fill("fixture-password")
+        page.locator("[name=localConsent]").check()
+        page.locator("#signup-form .login-submit").click()
+        expect(page.get_by_role("heading", name="Confirm your email")).to_be_visible()
+        expect(page.locator(".subhead")).to_contain_text(email)
+        assert page.evaluate("authCalls[0].options.data.name") == "Candidate"
+        expect(page.locator("#search-query")).to_have_count(0)
+        page.reload()
+        page.locator("#login-email").fill(email)
+        page.locator("#login-password").fill("fixture-password")
+        page.locator("#login-form .login-submit").click()
+        expect(page.get_by_role("heading", name="Confirm your email")).to_be_visible()
+        for invalid in ("12345", "1234567", "12a456"):
+            page.locator("#verify-code").fill(invalid)
+            page.get_by_role("button", name="Confirm email", exact=True).click()
+            assert not page.locator("#verify-code").evaluate("input => input.checkValidity()")
+            assert page.evaluate("authCalls.length") == 0
+        page.locator("#verify-code").fill("000000")
+        page.get_by_role("button", name="Confirm email", exact=True).click()
+        expect(page.locator(".auth-message")).to_contain_text("expired")
+        expect(page.locator("#search-query")).to_have_count(0)
+        page.get_by_role("button", name="Send a new code").click()
+        expect(page.locator(".auth-message")).to_contain_text("new confirmation code")
+        assert page.evaluate("authCalls.at(-1)") == {"email": email, "type": "signup"}
+        page.locator("#verify-code").fill("001234")
+        page.get_by_role("button", name="Confirm email", exact=True).click()
+        expect(page.locator(".auth-message")).to_contain_text("Email confirmed")
+        expect(page.locator("#login-email")).to_have_value(email)
+        expect(page.locator("#search-query")).to_have_count(0)
+        assert page.evaluate("HireloomCloud.getUser()") is None
+        assert page.evaluate("authCalls.at(-1)") == {"email": email, "token": "001234", "type": "email"}
+        page.reload()
+        page.locator("#login-password").fill("wrong-password")
+        page.locator("#login-form .login-submit").click()
+        expect(page.locator(".auth-message")).to_contain_text("do not match")
+        page.locator("#login-password").fill("fixture-password")
+        page.locator("#login-form .login-submit").click()
+        expect(page.locator("#search-query")).to_be_visible()
+        assert page.evaluate("state.profile.email") == email
+        page.reload()
+        page.get_by_role("button", name="Forgot password?").click()
+        page.locator("#forgot-email").fill(email)
+        page.get_by_role("button", name="Send code").click()
+        page.locator("#verify-code").fill("00123456")
+        page.get_by_role("button", name="Verify code").click()
+        expect(page.get_by_role("heading", name="Choose a new password")).to_be_visible()
+        assert page.evaluate("authCalls.at(-1)")["type"] == "recovery"
+    finally:
+        context.close()
+
+
 def main():
     http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=http.serve_forever, daemon=True).start()
@@ -244,6 +350,7 @@ def main():
             assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
             assert not errors, errors
             check_large_save_recovery(browser, f"http://127.0.0.1:{http.server_port}")
+            check_signup_confirmation(browser, f"http://127.0.0.1:{http.server_port}")
             browser.close()
             print("Browser flow passed: accounts, prompt edit, saved roles, application, history and mobile layout")
     finally:
