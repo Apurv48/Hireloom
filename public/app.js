@@ -422,7 +422,7 @@ function renderVerify() {
   </div></section>`;
 }
 function renderReset() {
-  return `<section class="logged-out-wrap">${authBrandHtml()}<div class="card logged-out-card"><span class="eyebrow">Account recovery</span><h1>Choose a new password</h1><p class="subhead">Your code was verified. Pick a new password for your Hireloom account.</p>${authMessageHtml()}<form id="reset-form" class="login-form"><div class="field"><label for="reset-password">New password</label><div class="password-input"><input id="reset-password" name="password" type="password" minlength="8" autocomplete="new-password" required /><button type="button" data-action="toggle-password" data-id="reset-password">Show</button></div><small>Use at least 8 characters.</small></div><div class="field"><label for="reset-confirm">Confirm new password</label><div class="password-input"><input id="reset-confirm" name="confirm" type="password" minlength="8" autocomplete="new-password" required /><button type="button" data-action="toggle-password" data-id="reset-confirm">Show</button></div></div><button class="primary-button login-submit">Update password</button></form><p class="login-switch"><button class="text-button" data-action="cancel-reset">Cancel</button></p></div></section>`;
+  return `<section class="logged-out-wrap">${authBrandHtml()}<div class="card logged-out-card"><span class="eyebrow">Account recovery</span><h1>Choose a new password</h1><p class="subhead">Choose a new password. Once it’s saved, log in with it to open your workspace.</p>${authMessageHtml()}<form id="reset-form" class="login-form"><div class="field"><label for="reset-password">New password</label><div class="password-input"><input id="reset-password" name="password" type="password" minlength="8" autocomplete="new-password" required /><button type="button" data-action="toggle-password" data-id="reset-password">Show</button></div><small>Use at least 8 characters.</small></div><div class="field"><label for="reset-confirm">Confirm new password</label><div class="password-input"><input id="reset-confirm" name="confirm" type="password" minlength="8" autocomplete="new-password" required /><button type="button" data-action="toggle-password" data-id="reset-confirm">Show</button></div></div><button class="primary-button login-submit">Update password</button></form><p class="login-switch"><button class="text-button" data-action="cancel-reset">Cancel</button></p></div></section>`;
 }
 
 function renderSignup() {
@@ -970,11 +970,8 @@ async function cloudResetPassword(formData) {
   const button=$('.login-submit');if(button){button.disabled=true;button.textContent='Updating…';}
   const result=await cloud.updatePassword(password);
   if(result.error){authMessage=result.error;render();return;}
-  const user=result.user||await cloud.getUser();
-  offerBrowserCredential(authDraft.email||authData.lastEmail,password,user?.name,formData.get('savePassword')==='on');
-  if(!user){authMode='login';authMessage='✓ Password updated. Log in with your new password.';render();return;}
-  await enterCloudWorkspace(user);
-  toast('Password updated. You are signed in.','success');
+  offerBrowserCredential(authDraft.email||authData.lastEmail,password,result.user?.name,formData.get('savePassword')==='on');
+  authMode='login';authMessage='✓ Password updated. Log in with your new password.';render();
 }
 async function cloudLogout() {
   cancelVoiceSearch(false);

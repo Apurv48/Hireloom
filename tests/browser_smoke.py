@@ -56,14 +56,24 @@ def check_signup_confirmation(browser, base):
             let session=null;
             return {
               auth:{
-                onAuthStateChange(){}, getSession:async()=>({data:{session}}),
+                onAuthStateChange(){}, getSession:async()=>({data:{session:session||(localStorage.getItem('fixture-recovery')?{user}:null)}}),
                 signUp:async args=>{authCalls.push(args);return {data:{user,session:null}};},
                 signInWithPassword:async args=>{
                   if(!localStorage.getItem('fixture-confirmed'))return {error:{code:'email_not_confirmed'}};
-                  if(args.password!=='fixture-password')return {error:{message:'Invalid login credentials'}};
+                  if(args.password!==(localStorage.getItem('fixture-password')||'fixture-password'))return {error:{message:'Invalid login credentials'}};
                   session={user};return {data:{user,session}};
                 },
-                signOut:async()=>{session=null;return {};},
+                updateUser:async({password})=>{
+                  if(!session)throw Error('Missing recovery session');
+                  localStorage.setItem('fixture-password',password);
+                  return {data:{user}};
+                },
+                signOut:async({scope})=>{
+                  if(scope!=='local')throw Error('Expected device-only signout');
+                  window.fixtureSignoutRequested=true;
+                  if(window.fixtureOffline)return {error:{message:'Offline'}};
+                  session=null;localStorage.removeItem('fixture-recovery');return {};
+                },
                 resend:async args=>{authCalls.push(args);return {};},
                 resetPasswordForEmail:async()=>({}),
                 verifyOtp:async args=>{
@@ -74,7 +84,7 @@ def check_signup_confirmation(browser, base):
                   if(signup){
                     if(options.auth.persistSession)throw Error('Signup must not persist a workspace session');
                     localStorage.setItem('fixture-confirmed','true');
-                  }
+                  } else localStorage.setItem('fixture-recovery','true');
                   session={user};return {data:{session,user}};
                 }
               },
@@ -142,6 +152,22 @@ def check_signup_confirmation(browser, base):
         page.get_by_role("button", name="Verify code").click()
         expect(page.get_by_role("heading", name="Choose a new password")).to_be_visible()
         assert page.evaluate("authCalls.at(-1)")["type"] == "recovery"
+        page.evaluate("window.fixtureOffline = true")
+        page.locator("#reset-password").fill("updated-fixture-password")
+        page.locator("#reset-confirm").fill("updated-fixture-password")
+        page.locator("#reset-form .login-submit").click()
+        expect(page.locator("#login-form")).to_be_visible()
+        expect(page.locator(".auth-message")).to_contain_text("Log in with your new password")
+        assert page.evaluate("window.fixtureSignoutRequested && !!localStorage.getItem('fixture-recovery')")
+        page.reload()
+        expect(page.locator("#login-form")).to_be_visible()
+        assert page.evaluate("HireloomCloud.getUser()") is None
+        page.locator("#login-password").fill("fixture-password")
+        page.locator("#login-form .login-submit").click()
+        expect(page.locator(".auth-message")).to_contain_text("do not match")
+        page.locator("#login-password").fill("updated-fixture-password")
+        page.locator("#login-form .login-submit").click()
+        expect(page.locator("#search-query")).to_be_visible()
     finally:
         context.close()
 

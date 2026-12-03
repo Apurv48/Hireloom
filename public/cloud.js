@@ -76,7 +76,7 @@
 
   cloud.getUser = async () => {
     const { data } = await sb.auth.getSession();
-    return toUser(data && data.session && data.session.user);
+    return resetState() === 'login-required' ? null : toUser(data && data.session && data.session.user);
   };
 
   cloud.signIn = async (email, password) => {
@@ -84,7 +84,9 @@
     if (error && (error.code === 'email_not_confirmed' || /email not confirmed/i.test(error.message))) {
       return { needsConfirmation: true };
     }
-    return error ? { error: friendly(error, 'Could not log in.') } : { user: toUser(data.user) };
+    if (error) return { error: friendly(error, 'Could not log in.') };
+    setResetState(null);
+    return { user: toUser(data.user) };
   };
 
   cloud.signUp = async (email, password, name) => {
@@ -131,8 +133,17 @@
   // contain {{ .Token }}, see README); the user types it here, and a correct code opens a short session
   // that is used only to save the new password.
   const RESET_FLAG = 'hireloom-reset-pending';
-  const setFlag = (on) => { try { if (on) localStorage.setItem(RESET_FLAG, '1'); else localStorage.removeItem(RESET_FLAG); } catch (error) { /* storage unavailable */ } };
-  const hasFlag = () => { try { return localStorage.getItem(RESET_FLAG) === '1'; } catch (error) { return false; } };
+  let memoryResetState = null;
+  function resetState() {
+    try { return localStorage.getItem(RESET_FLAG); } catch { return memoryResetState; }
+  }
+  function setResetState(value) {
+    memoryResetState = value;
+    try {
+      if (value) localStorage.setItem(RESET_FLAG, value);
+      else localStorage.removeItem(RESET_FLAG);
+    } catch { /* Use the in-memory value when browser storage is unavailable. */ }
+  }
 
   cloud.requestResetCode = async (email) => {
     const { error } = await sb.auth.resetPasswordForEmail(email);
@@ -142,23 +153,29 @@
   cloud.verifyResetCode = async (email, code) => {
     const { error } = await sb.auth.verifyOtp({ email, token: code, type: 'recovery' });
     if (error) return { error: /rate limit|too many/i.test(error.message || '') ? friendly(error) : 'That code is incorrect or has expired. Check it, or request a new code.' };
-    setFlag(true);
+    setResetState('1');
     return { ok: true };
   };
 
   // True when a correct code was entered but the new password was never saved (for example the tab was closed),
   // so the app asks for the new password instead of silently signing the user in.
   cloud.resetPending = async () => {
-    if (!hasFlag()) return false;
+    if (resetState() !== '1') return false;
     const user = await cloud.getUser();
-    if (!user) setFlag(false);
+    if (!user) setResetState(null);
     return !!user;
   };
 
   cloud.updatePassword = async (password) => {
+    // A reload during the update must never restore the recovery session as a workspace login.
+    setResetState('login-required');
     const { data, error } = await sb.auth.updateUser({ password });
-    if (error) return { error: friendly(error, 'Could not update the password.') };
-    setFlag(false);
+    if (error) {
+      setResetState('1');
+      return { error: friendly(error, 'Could not update the password.') };
+    }
+    // Keep the login requirement even if revoking the local session fails offline.
+    await sb.auth.signOut({ scope: 'local' }).catch(() => {});
     return { user: toUser(data && data.user) };
   };
 
@@ -172,7 +189,7 @@
     } finally { closing = false; }
     const { error } = await sb.auth.signOut({ scope: 'local' });
     if (error) throw error;
-    setFlag(false);
+    setResetState(null);
   };
 
   cloud.pull = async (owner) => {
