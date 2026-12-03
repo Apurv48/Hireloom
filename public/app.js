@@ -416,7 +416,7 @@ function renderVerify() {
       </div>
       <button class="primary-button login-submit">${signup?'Confirm email':'Verify code'}</button>
     </form>
-    <p class="login-switch">Didn’t get it? <button class="text-button" data-action="${signup?'resend-signup-code':'resend-code'}">Send a new code</button> ·
+    <p class="login-switch">Didn’t get it? <button id="resend-code" type="button" class="text-button" data-action="resend-code">Send a new code</button> ·
       <button class="text-button" data-action="${signup?'show-login':'show-forgot'}">${signup?'Back to log in':'Use a different email'}</button></p>
     <p class="login-note">Use the latest code in your inbox. Check your spam folder if it does not arrive.</p>
   </div></section>`;
@@ -672,6 +672,7 @@ function attachViewEvents() {
   if(forgotForm) submitAuth(forgotForm,cloudForgotPassword);
   const verifyForm=$('#verify-form');
   if(verifyForm) submitAuth(verifyForm,cloudVerifyCode);
+  updateResendButton();
   const resetForm=$('#reset-form');
   addPasswordSaveConsent(resetForm);
   if(resetForm) submitAuth(resetForm,cloudResetPassword);
@@ -912,42 +913,79 @@ async function cloudSignup(formData) {
   if(result.error){authMessage=result.error;render();return;}
   authData.lastEmail=email;saveAuth();
   offerBrowserCredential(email,password,name,formData.get('savePassword')==='on');
+  startCodeCooldown(codeRequestKey('confirm-signup',email));
   authMode='confirm-signup';authMessage='';render();
 }
-async function resendSignupCode(button) {
-  button.disabled=true;
-  let message;
-  try {
-    const result=await cloud.resendSignupCode(authDraft.email);
-    message=result.error||'✓ Check your inbox for a new confirmation code.';
-  } catch {
-    message='Could not send the code. Check your connection and try again.';
-  }
-  if(button.isConnected){
-    authMessage=message;
-    $('#code-feedback').innerHTML=authMessageHtml();
-    if(!$('.login-submit').disabled)button.disabled=false;
-  }
+const codeDeadlines=new Map();
+const codeRequests=new Set();
+let resendTimer;
+function codeRequestKey(mode,email) {
+  return `hireloom-code:${mode}:${normalizeEmail(email)}`;
 }
-const resetRequests=new Map();
-async function sendResetCode(email,button) {
-  const wait=Math.ceil(((resetRequests.get(email)||0)+60000-Date.now())/1000);
-  if(wait>0){toast(`Please wait ${wait} seconds before requesting another code.`,'error');return false;}
-  if(button){button.disabled=true;button.textContent='Sending…';}
-  const result=await cloud.requestResetCode(email);
-  if(result.error){authMessage=result.error;render();return false;}
-  resetRequests.set(email,Date.now());
-  // The same screen is shown whether or not the address has an account.
-  authMode='verify';authMessage=`✓ If an account exists for this email, a code is on its way.`;render();
-  return true;
+function startCodeCooldown(key,seconds=60) {
+  const until=Date.now()+seconds*1000;
+  codeDeadlines.set(key,until);
+  try { sessionStorage.setItem(key,String(until)); } catch {}
+}
+function secondsUntilResend(key) {
+  let until=codeDeadlines.get(key)||0;
+  try { until=Math.max(until,Number(sessionStorage.getItem(key))||0); } catch {}
+  return Math.max(0,Math.ceil((until-Date.now())/1000));
+}
+function updateResendButton() {
+  clearTimeout(resendTimer);
+  const button=$('#resend-code');
+  if(!button)return;
+  const key=codeRequestKey(authMode,authDraft.email||authData.lastEmail);
+  const seconds=secondsUntilResend(key), sending=codeRequests.has(key);
+  button.disabled=sending||seconds>0||$('#verify-form .login-submit').disabled;
+  button.textContent=sending?'Sending…':seconds?`Send a new code in ${seconds}s`:'Send a new code';
+  if(seconds)resendTimer=setTimeout(updateResendButton,1000);
+}
+async function requestEmailCode(mode,email,first=false) {
+  const key=codeRequestKey(mode,email);
+  if(codeRequests.has(key))return;
+  if(secondsUntilResend(key)){
+    if(first){authMode=mode;authMessage='Enter the latest code from your inbox.';render();}
+    return;
+  }
+  const screen=authMode, form=first?$('#forgot-form'):$('#verify-form');
+  const submit=form.querySelector('.login-submit');
+  codeRequests.add(key);
+  submit.disabled=true;
+  if(first)submit.textContent='Sending…';
+  updateResendButton();
+  let result;
+  try {
+    result=mode==='confirm-signup'?await cloud.resendSignupCode(email):await cloud.requestResetCode(email);
+    if(!result.error)startCodeCooldown(key);
+    else if(result.retryAfter)startCodeCooldown(key,result.retryAfter);
+  } catch {
+    result={error:'Could not reach the email service. Check your connection and try again.'};
+  } finally {
+    codeRequests.delete(key);
+  }
+  if(state.view!=='login'||authMode!==screen||authDraft.email!==email)return;
+  authMessage=result.error||(mode==='confirm-signup'
+    ?'✓ Request accepted. If your signup is awaiting confirmation, check your inbox and spam for the latest code. If you already confirmed your email, log in.'
+    :'✓ If an account exists for this email, check your inbox and spam for the latest reset code.');
+  if(first){
+    if(!result.error||result.retryAfter)authMode=mode;
+    render();
+  } else {
+    $('#code-feedback').innerHTML=authMessageHtml();
+    $('#verify-form .login-submit').disabled=false;
+    updateResendButton();
+  }
 }
 async function cloudForgotPassword(formData) {
   const email=normalizeEmail(formData.get('email'));
   authDraft={name:'',email};authData.lastEmail=email;saveAuth();
   if(!email){authMessage='Enter the email address for your account.';render();return;}
-  await sendResetCode(email,$('.login-submit'));
+  await requestEmailCode('verify',email,true);
 }
 async function cloudVerifyCode(formData) {
+  if(codeRequests.has(codeRequestKey(authMode,authDraft.email||authData.lastEmail)))return;
   const email=authDraft.email||authData.lastEmail,code=String(formData.get('code')||'').replace(/\s+/g,'');
   if(authMode!=='confirm-signup'&&!/^\d{6,10}$/.test(code)){authMessage='Enter the numeric code from the email.';render();return;}
   const button=$('.login-submit');if(button){button.disabled=true;button.textContent='Verifying…';}
@@ -1409,8 +1447,7 @@ document.addEventListener('click',(event)=>{
     case 'reload':window.location.reload();break;
     case 'show-signup':authDraft={name:'',email:$('#login-email')?.value||authData.lastEmail};authMode='signup';authMessage='';render();break;
     case 'show-forgot':if(!cloud.enabled){authMessage='Password recovery is available for cloud accounts. This demo account is stored in this browser.';render();break;}authDraft={name:'',email:$('#login-email')?.value||authData.lastEmail};authMode='forgot';authMessage='';render();break;
-    case 'resend-signup-code':resendSignupCode(action);break;
-    case 'resend-code':sendResetCode(authDraft.email||authData.lastEmail,null);break;
+    case 'resend-code':requestEmailCode(authMode,authDraft.email||authData.lastEmail);break;
     case 'cancel-reset':cloud.signOut().then(()=>{authMode='login';authMessage='';render();}).catch(()=>toast('Could not close the reset session. Please retry.','error'));break;
     case 'show-login':authData.lastEmail=$('#signup-email')?.value||authData.lastEmail;saveAuth();authMode='login';authMessage='';render();break;
     case 'toggle-password':{const input=document.getElementById(id);if(input){input.type=input.type==='password'?'text':'password';action.textContent=input.type==='password'?'Show':'Hide';}break;}

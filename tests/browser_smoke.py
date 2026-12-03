@@ -74,12 +74,17 @@ def check_signup_confirmation(browser, base):
                   if(window.fixtureOffline)return {error:{message:'Offline'}};
                   session=null;localStorage.removeItem('fixture-recovery');return {};
                 },
-                resend:async args=>{authCalls.push(args);return {};},
+                resend:async args=>{
+                  authCalls.push(args);
+                  if(window.fixtureResendError)return {error:window.fixtureResendError};
+                  window.fixtureNewCode='001235';
+                  return {};
+                },
                 resetPasswordForEmail:async()=>({}),
                 verifyOtp:async args=>{
                   authCalls.push(args);
                   const signup=args.type==='email';
-                  if(args.email!==user.email||args.token!==(signup?'001234':'00123456'))
+                  if(args.email!==user.email||args.token!==(signup?(window.fixtureNewCode||'001234'):'00123456'))
                     return {error:{code:'otp_expired'}};
                   if(signup){
                     if(options.auth.persistSession)throw Error('Signup must not persist a workspace session');
@@ -96,6 +101,7 @@ def check_signup_confirmation(browser, base):
           }};
         """))
         page = context.new_page()
+        page.clock.install()
         page.goto(base)
         # If the provider would silently confirm new accounts, block registration.
         assert page.evaluate("async()=>!!(await HireloomCloud.signUp('candidate@example.org','fixture-password','Candidate')).error")
@@ -110,6 +116,9 @@ def check_signup_confirmation(browser, base):
         page.locator("#signup-form .login-submit").click()
         expect(page.get_by_role("heading", name="Confirm your email")).to_be_visible()
         expect(page.locator(".subhead")).to_contain_text(email)
+        resend = page.locator("#resend-code")
+        expect(resend).to_be_disabled()
+        expect(resend).to_contain_text("Send a new code in")
         assert page.evaluate("authCalls[0].options.data.name") == "Candidate"
         expect(page.locator("#search-query")).to_have_count(0)
         page.reload()
@@ -126,16 +135,34 @@ def check_signup_confirmation(browser, base):
         page.get_by_role("button", name="Confirm email", exact=True).click()
         expect(page.locator(".auth-message")).to_contain_text("expired")
         expect(page.locator("#search-query")).to_have_count(0)
-        page.get_by_role("button", name="Send a new code").click()
-        expect(page.locator(".auth-message")).to_contain_text("new confirmation code")
+        expect(resend).to_be_disabled()  # survives reload, login and invalid code
+        page.locator("#verify-code").fill("00")
+        page.clock.fast_forward(60_000)
+        expect(page.locator("#verify-code")).to_have_value("00")
+        expect(resend).to_be_enabled()
+        page.evaluate("window.fixtureResendError={message:'Network error'}")
+        resend.click()
+        expect(page.locator("#code-feedback")).to_contain_text("connection")
+        expect(resend).to_be_enabled()
+        page.evaluate("window.fixtureResendError={status:429,message:'Try again after 72 seconds'}")
+        resend.click()
+        expect(resend).to_contain_text("72s")
+        page.clock.fast_forward(72_000)
+        page.evaluate("window.fixtureResendError=null")
+        resend.click()
+        expect(page.locator("#code-feedback")).to_contain_text("Request accepted")
+        expect(resend).to_be_disabled()
         assert page.evaluate("authCalls.at(-1)") == {"email": email, "type": "signup"}
         page.locator("#verify-code").fill("001234")
+        page.get_by_role("button", name="Confirm email", exact=True).click()
+        expect(page.locator("#code-feedback")).to_contain_text("expired")
+        page.locator("#verify-code").fill("001235")
         page.get_by_role("button", name="Confirm email", exact=True).click()
         expect(page.locator(".auth-message")).to_contain_text("Email confirmed")
         expect(page.locator("#login-email")).to_have_value(email)
         expect(page.locator("#search-query")).to_have_count(0)
         assert page.evaluate("HireloomCloud.getUser()") is None
-        assert page.evaluate("authCalls.at(-1)") == {"email": email, "token": "001234", "type": "email"}
+        assert page.evaluate("authCalls.at(-1)") == {"email": email, "token": "001235", "type": "email"}
         page.reload()
         page.locator("#login-password").fill("wrong-password")
         page.locator("#login-form .login-submit").click()
@@ -148,6 +175,11 @@ def check_signup_confirmation(browser, base):
         page.get_by_role("button", name="Forgot password?").click()
         page.locator("#forgot-email").fill(email)
         page.get_by_role("button", name="Send code").click()
+        expect(resend).to_be_disabled()
+        page.clock.fast_forward(60_000)
+        resend.click()
+        expect(page.locator("#code-feedback")).to_contain_text("latest reset code")
+        expect(resend).to_be_disabled()
         page.locator("#verify-code").fill("00123456")
         page.get_by_role("button", name="Verify code").click()
         expect(page.get_by_role("heading", name="Choose a new password")).to_be_visible()

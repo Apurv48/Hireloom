@@ -109,9 +109,18 @@
     return { ok: true };
   };
 
+  function emailCodeResult(error) {
+    if (!error) return { ok: true };
+    if (error.status === 429 || error.code === 'over_email_send_rate_limit') {
+      const seconds = /(?:after|in)\s+(\d+)\s+seconds?/i.exec(error.message || '');
+      return { error: 'The email service is limiting requests. Try again after the countdown.', retryAfter: seconds ? Math.max(1, Number(seconds[1])) : 60 };
+    }
+    return { error: friendly(error, 'The email service could not send the code. Please try again.') };
+  }
+
   cloud.resendSignupCode = async (email) => {
     const { error } = await signupAuth.resend({ type: 'signup', email });
-    return error ? { error: friendly(error, 'Could not send the confirmation code.') } : { ok: true };
+    return emailCodeResult(error);
   };
 
   cloud.verifySignupCode = async (email, code) => {
@@ -147,7 +156,7 @@
 
   cloud.requestResetCode = async (email) => {
     const { error } = await sb.auth.resetPasswordForEmail(email);
-    return error ? { error: friendly(error, 'Could not send the code. Try again in a few minutes.') } : { ok: true };
+    return emailCodeResult(error);
   };
 
   cloud.verifyResetCode = async (email, code) => {
