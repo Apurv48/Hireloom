@@ -529,11 +529,23 @@ h3 { margin-bottom: 6px; font-size: 15px; }
 }
 
 
-/* Keep the handle at the sidebar edge even when the panel is collapsed. */
+
+.sidebar { background: #18191e; color: #eeeef2; border-color: #303138; }
+.new-chat-button { display: flex; align-items: center; gap: 9px; align-self: flex-start; margin: 0 40px 22px 0; background: transparent; border: 0; box-shadow: none; color: inherit; }
+.sidebar-label { color: #b9bac4; font-size: 12px; letter-spacing: 0; }
+.chat-item, .profile-mini, .chat-delete-button { color: #e2e2e9; }
+.chat-item small, .profile-mini-copy small, .privacy-note { color: #b6b7c2; }
+.chat-item.active, .new-chat-button:hover, .chat-item:hover { background: #303139; color: white; }
+.profile-mini { border-color: #393a42; }
+.chat-list { scrollbar-color: #50515a transparent; }
+.drawer-close { display: none; }
 @media (width > 760px) {
-  .sidebar-toggle { position: fixed; z-index: 3; top: calc(var(--header-height) + 73px); left: 195px; margin: 0; background: var(--paper); }
-  .sidebar-collapsed .sidebar-toggle { left: 4px; }
+  .app-shell { --rail-width: 248px; }
+  .sidebar-toggle { position: fixed; z-index: 3; top: calc(var(--header-height) + 25px); left: calc(var(--rail-width) - 48px); margin: 0; color: #d5d5df; }
+  .sidebar-toggle:hover, .drawer-close:hover { background: #35363f; }
+  .sidebar-collapsed .sidebar-toggle { left: 4px; color: var(--ink); background: var(--paper); }
   .sidebar-collapsed .main-column { padding-left: 38px; }
 }
-@media (760px < width <= 1000px) { .sidebar-toggle { left: 167px; } }
+@media (760px < width <= 1000px) { .app-shell { --rail-width: 220px; } }
+@media (max-width: 760px) { .drawer-close { position: absolute; top: 25px; right: 16px; display: grid; place-items: center; color: #d5d5df; } }
 .app-shell.logged-out .sidebar-toggle { display: none; }
