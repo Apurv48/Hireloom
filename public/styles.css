@@ -528,3 +528,12 @@ h3 { margin-bottom: 6px; font-size: 15px; }
   .modal { padding: 18px; }
 }
 
+
+/* Keep the handle at the sidebar edge even when the panel is collapsed. */
+@media (width > 760px) {
+  .sidebar-toggle { position: fixed; z-index: 3; top: calc(var(--header-height) + 73px); left: 195px; margin: 0; background: var(--paper); }
+  .sidebar-collapsed .sidebar-toggle { left: 4px; }
+  .sidebar-collapsed .main-column { padding-left: 38px; }
+}
+@media (760px < width <= 1000px) { .sidebar-toggle { left: 167px; } }
+.app-shell.logged-out .sidebar-toggle { display: none; }
