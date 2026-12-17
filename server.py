@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import hashlib
 import json
 import os
 import re
@@ -620,7 +621,7 @@ def filter_live_jobs(jobs: list[dict[str, object]], query: str, location_hint: s
         # Applied before the 60-result cap, so a profile's work mode is not lost to ranking.
         if not mode and allowed_modes and job.get("mode") not in allowed_modes and job.get("mode") not in UNLISTED_MODES:
             continue
-        if not location_matches(job, locations):
+        if not (job.get("preview") and not location_hint) and not location_matches(job, locations):
             continue
         title = str(job.get("title", "")).lower()
         skills = " ".join(str(skill) for skill in (job.get("skills") or [])).lower()
@@ -661,6 +662,83 @@ def filter_live_jobs(jobs: list[dict[str, object]], query: str, location_hint: s
                        experience_fit, fit if preferred_skills else 0, in_india, freshness, job))
     ranked.sort(key=lambda item: item[:-1], reverse=True)
     return [job for *_, job in ranked[:60]]
+
+
+# Only accept detail pages. Never follow result URLs or trust a provider's domain filter alone.
+JOB_SITES = {
+    "naukri.com": ("Naukri", r"/job-listings-[\w.-]+"),
+    "wellfound.com": ("Wellfound", r"/jobs/\d+(?:-[\w.-]+)?"),
+    "instahyre.com": ("Instahyre", r"/job-\d+(?:-[\w.-]+)?"),
+    "jobs.weekday.works": ("Weekday", r"/[\w-]+"),
+}
+
+
+def job_preview(item, location):
+    if not isinstance(item, dict):
+        return None
+    link = urlsplit(safe_https_url(item.get("url")))
+    host = link.netloc.lower().removeprefix("www.")
+    path = link.path.rstrip("/")
+    if host not in JOB_SITES or not re.fullmatch(JOB_SITES[host][1], path):
+        return None
+    if host == "jobs.weekday.works" and path in ("/jobs", "/login", "/search", "/about", "/signup"):
+        return None
+    source = JOB_SITES[host][0]
+    url = f"https://{link.netloc}{path}" + ("/" if link.path.endswith("/") else "")
+    heading = plain_text(item.get("title") or "", 220).split("|")[0].strip()
+    description = plain_text(item.get("content") or "", 1800)
+    if not heading or re.search(r"\b(?:no longer accepting applications|position has been filled|job has expired|job is closed)\b", heading + " " + description, re.I):
+        return None
+    title, _, place = heading.partition(" • ")
+    company = ""
+    hiring = re.match(r"(.+?) hiring for (.+)", title, re.I)
+    if hiring:
+        company, title = hiring.groups()
+    elif source == "Naukri" and title.count(" - ") == 2:
+        title, place, company = title.split(" - ")
+    elif " at " in title:
+        title, company = title.split(" at ", 1)
+    text = heading + " " + description
+    if not place:
+        wanted = normalize_location(location)
+        variants = next((group for group in CITY_SYNONYMS if wanted in group), {wanted})
+        words = " " + normalize_location(text) + " "
+        place = next((city.title() for city in sorted(variants) if city and f" {city} " in words), "")
+        if not place:
+            place = next((city.title() for aliases in LOCATION_ALIASES.values() for city in aliases
+                          if len(city) > 3 and f" {normalize_location(city)} " in words), "")
+    mode = job_mode(bool(re.search(r"\bremote\b", text, re.I)), text)
+    signals = {"requiredSkills": [], "preferredSkills": [], "credentials": [], "degrees": [], "languages": []}
+    evidence = extract_job_requirements([description], signals)
+    return {
+        "id": "web-" + hashlib.sha256((host + path).encode()).hexdigest()[:24],
+        "title": title.strip(), "company": company.strip() or "Company not listed",
+        "location": place or "Location not listed", "mode": mode, "languages": [],
+        "eligible": eligibility_for(place, mode == "Remote"), "skills": known_skills(text),
+        "source": source, "url": url, "sourceUrl": url, "route": source, "isLive": True,
+        "preview": True, "posted": "Date not listed", "years": experience_label(description),
+        "description": description or "Open the listing for details.", "highlights": [],
+        "jdSignals": signals, "jdRequirements": evidence,
+        "reason": "Check the full listing for requirements and availability.",
+    }
+
+
+def search_boards(key, role, location, filters):
+    query = " ".join(part for part in (role, "jobs", location, filters) if part)
+    body = {"query": query, "include_domains": list(JOB_SITES), "search_depth": "basic",
+            "max_results": 20, "include_answer": False, "include_raw_content": False}
+    request = Request("https://api.tavily.com/search", data=json.dumps(body).encode(),
+                      headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
+    with urlopen(request, timeout=12) as response:
+        items = json.loads(response.read(2_000_000)).get("results")
+    if not isinstance(items, list):
+        raise ValueError("Invalid search response")
+    found = {}
+    for item in items[:20]:
+        job = job_preview(item, location)
+        if job:
+            found.setdefault(job["id"], job)
+    return filter_live_jobs(list(found.values()), role + " " + filters, location)
 
 
 def extract_document(filename: str, payload: bytes) -> tuple[str, int | None]:
@@ -1080,7 +1158,7 @@ class Handler(SimpleHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlsplit(self.path)
         if parsed.path == "/api/search-jobs":
-            self.send_json(410, {"error": "Job search is unavailable. No listing source is connected."})
+            self.send_json(405, {"error": "Use POST to search."})
             return
         super().do_GET()
 
@@ -1094,6 +1172,9 @@ class Handler(SimpleHTTPRequestHandler):
         path = urlsplit(self.path).path
         if path in {"/api/render-cv", "/api/parse-cv", "/api/store-cv"} and not self.allow_request("cv", CV_RATE_LIMIT, CV_RATE_WINDOW_SECONDS):
             self.send_json(429, {"error": "Too many CV requests. Wait a minute and try again."})
+            return
+        if path == "/api/search-jobs":
+            self.search_jobs()
             return
         if path == "/api/store-cv":
             self.store_cv()
@@ -1157,6 +1238,57 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_json(413, {"error": size_error})
             return None
         return self.rfile.read(length)
+
+    def search_jobs(self):
+        key = os.environ.get("TAVILY_API_KEY", "").strip()
+        if not key:
+            self.send_json(503, {"error": "In-app search is not configured. Use the direct searches below."})
+            return
+        if not self.allow_request("search", 10, 60):
+            self.send_json(429, {"error": "Too many searches. Try again in a minute."})
+            return
+        body = self.read_body(4096, "Search is too long.")
+        if body is None:
+            return
+        try:
+            data = json.loads(body)
+            if not isinstance(data, dict):
+                raise ValueError
+            parts = [data.get(field, "") for field in ("role", "location", "filters")]
+            if not all(isinstance(s, str) and len(s) <= 100 for s in parts) or not any(s.strip() for s in parts):
+                raise ValueError
+        except ValueError:
+            self.send_json(400, {"error": "Enter a job title or location."})
+            return
+        if os.environ.get("VERCEL") or os.environ.get("SUPABASE_URL"):
+            project = os.environ.get("SUPABASE_URL", "").rstrip("/")
+            public = os.environ.get("SUPABASE_ANON_KEY") or os.environ.get("SUPABASE_PUBLISHABLE_KEY")
+            token = self.headers.get("Authorization", "")
+            if not project.startswith("https://") or not public:
+                self.send_json(503, {"error": "Search authentication is not configured."})
+                return
+            if not token.startswith("Bearer "):
+                self.send_json(401, {"error": "Sign in to search."})
+                return
+            try:
+                auth = Request(project + "/auth/v1/user", headers={"apikey": public, "Authorization": token})
+                with urlopen(auth, timeout=5) as response:
+                    UUID(json.load(response)["id"])
+            except (OSError, KeyError, ValueError):
+                self.send_json(401, {"error": "Could not verify your session. Sign in again."})
+                return
+        try:
+            jobs = search_boards(key, *parts)
+        except HTTPError as exc:
+            if exc.code in (429, 432, 433):
+                self.send_json(429, {"error": "Search limit reached. Use the direct searches below."})
+                return
+            self.send_json(502, {"error": "The search provider could not complete this request."})
+            return
+        except (OSError, ValueError, AttributeError):
+            self.send_json(502, {"error": "Search is temporarily unavailable. Try again later."})
+            return
+        self.send_json(200, {"jobs": jobs})
 
     def store_cv(self) -> None:
         project = os.environ.get("SUPABASE_URL", "").rstrip("/")

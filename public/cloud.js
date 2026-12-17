@@ -275,6 +275,11 @@
   });
 
   // One CV per user: a new upload replaces the previous file.
+  cloud.searchToken = async () => {
+    const {data} = await sb.auth.getSession();
+    return data?.session?.access_token;
+  };
+
   cloud.uploadCv = async (file, owner) => {
     const ext = extensionOf(file.name);
     if (!MIME[ext]) throw new Error('Only PDF CVs are accepted. Save your CV as a PDF and upload that file.');

@@ -559,3 +559,6 @@ h3 { margin-bottom: 6px; font-size: 15px; }
 .direct-links a:hover, .direct-links a:focus-visible { background: var(--lavender-strong); }
 .direct-search small { color: var(--muted); line-height: 1.5; }
 @media (max-width: 520px) { .direct-fields { grid-template-columns: 1fr; } .direct-search { padding: 10px; } }
+
+.direct-search .primary-button { margin-top: 12px; }
+.search-previews:empty { display: none; }

@@ -1,8 +1,83 @@
+import io
+import json
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import server
+
+
+class BoardSearchTests(unittest.TestCase):
+    def test_search_is_scoped_and_only_accepts_individual_listings(self):
+        rows = [
+            ("www.naukri.com/job-listings-data-analyst-123", "Data Analyst - Pune - Acme"),
+            ("wellfound.com/jobs/12-data-analyst", "Data Analyst at Acme • Pune"),
+            ("www.instahyre.com/job-123-data-analyst-at-acme/", "Data Analyst at Acme"),
+            ("jobs.weekday.works/data-analyst-at-acme", "Acme hiring for Data Analyst"),
+            ("wellfound.com/jobs/12-data-analyst?utm_source=test", "Data Analyst at Acme • Pune"),
+            ("wellfound.com/jobs/13-data-analyst", "Senior Data Analyst at Acme"),
+            ("wellfound.com/jobs/14-data-analyst", "Data Analyst at Acme • Mumbai"),
+            ("wellfound.com/jobs/15-data-analyst", "Data Analyst at Acme • Pune (job has expired)"),
+            ("wellfound.com/jobs/16-data-analyst", "Data Analyst at Acme • Pune"),
+            ("wellfound.com/jobs/17-biz", "Business Analyst at Acme"),
+            ("wellfound.com/role/data-analyst", "Data Analyst"),
+            ("www.weekday.works/jobs/data-analyst-jobs", "Data Analyst"),
+            ("wellfound.com.invalid/jobs/123", "Data Analyst"),
+            ("wellfound.com@invalid.org/jobs/123", "Data Analyst"),
+        ]
+        items = [{"title": title, "url": "https://" + url, "content":
+                  "Pune. SQL required. " + ("3 years of experience" if "/16-" in url else "Freshers welcome.")}
+                 for url, title in rows]
+        with patch.object(server, "urlopen", return_value=io.BytesIO(json.dumps({"results":items}).encode())) as send:
+            jobs = server.search_boards("test-key", "Data Analyst", "Pune", "fresher")
+        self.assertCountEqual([job["source"] for job in jobs], ["Wellfound", "Naukri", "Instahyre", "Weekday"])
+        self.assertTrue(all("SQL" in job["skills"] and job["preview"] for job in jobs))
+        send.assert_called_once()
+        req = send.call_args.args[0]
+        self.assertEqual(req.full_url, "https://api.tavily.com/search")
+        self.assertEqual(json.loads(req.data)["include_domains"], list(server.JOB_SITES))
+        self.assertNotIn(b"test-key", req.data)
+
+    def test_missing_key_and_unauthenticated_requests_do_not_use_credits(self):
+        handler = object.__new__(server.Handler)
+        handler.path = "/api/search-jobs"
+        handler.headers = {}
+        handler.send_json = Mock()
+        handler.allow_request = Mock(return_value=True)
+        handler.read_body = Mock(return_value=b'{"role":"Engineer"}')
+        for key, status in [("",503),("test",401)]:
+            with patch.dict(server.os.environ, {"TAVILY_API_KEY":key, "VERCEL":"1",
+                             "SUPABASE_URL":"https://example.org","SUPABASE_ANON_KEY":"test"}), \
+                 patch.object(server, "urlopen") as send:
+                handler.do_POST()
+                self.assertEqual(handler.send_json.call_args.args[0], status)
+                send.assert_not_called()
+
+    def test_authenticated_search_keeps_credentials_separate(self):
+        handler = object.__new__(server.Handler)
+        handler.path = "/api/search-jobs"
+        handler.headers = {"Authorization": "Bearer session-test"}
+        handler.send_json = Mock()
+        handler.allow_request = Mock(return_value=True)
+        handler.read_body = Mock(return_value=b'{"role":"Data Analyst","location":"Pune","filters":"fresher"}')
+        responses = [io.BytesIO(b'{"id":"00000000-0000-4000-8000-000000000000"}'),
+                     io.BytesIO(b'{"results":[{"title":"Data Analyst at Acme","content":"Pune, SQL","url":"https://wellfound.com/jobs/123-role"}]}')]
+        with patch.dict(server.os.environ, {"TAVILY_API_KEY":"search-test", "VERCEL":"1",
+                         "SUPABASE_URL":"https://example.org", "SUPABASE_ANON_KEY":"public-test"}), patch.object(
+                             server, "urlopen", side_effect=responses) as send:
+            handler.do_POST()
+        code, result = handler.send_json.call_args.args
+        self.assertEqual(code, 200)
+        self.assertEqual(result["jobs"][0]["company"], "Acme")
+        self.assertEqual([call.args[0].get_header("Authorization") for call in send.call_args_list],
+                         ["Bearer session-test", "Bearer search-test"])
+
+    def test_bad_feed_is_distinct_from_no_results(self):
+        with patch.object(server, "urlopen", return_value=io.BytesIO(b'{"results":[]}')):
+            self.assertEqual(server.search_boards("key","Analyst","",""), [])
+        with patch.object(server, "urlopen", return_value=io.BytesIO(b'{"error":"limited"}')):
+            with self.assertRaises(ValueError):
+                server.search_boards("key","Analyst","","")
 
 
 class CareerSearchTests(unittest.TestCase):
@@ -48,7 +123,7 @@ class CareerSearchTests(unittest.TestCase):
             self.assertEqual(job["jdSignals"]["credentials"], ["PMP"])
             self.assertEqual(job["jdSignals"]["languages"], ["Hindi"])
             self.assertNotIn("minYears", job["jdSignals"])
-    def test_retired_search_has_no_outbound_requests(self):
+    def test_legacy_get_has_no_outbound_requests(self):
         from unittest.mock import Mock
         handler = object.__new__(server.Handler)
         handler.path = "/api/search-jobs?q=python"
@@ -57,8 +132,8 @@ class CareerSearchTests(unittest.TestCase):
             handler.do_GET()
         request.assert_not_called()
         status, body = handler.send_json.call_args.args
-        self.assertEqual(status, 410)
-        self.assertIn("unavailable", body["error"])
+        self.assertEqual(status, 405)
+        self.assertIn("POST", body["error"])
 
     def test_generic_non_technical_skills_are_detected(self):
         skills = server.known_skills("Experienced in patient care, payroll, procurement and food safety.")

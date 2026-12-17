@@ -56,7 +56,11 @@ Known gaps: no email-change flow, no "change password" form for users who are al
 
 ## Job search
 
-Chat builds editable outbound search links for Naukri, Wellfound, Instahyre and Weekday. Links use the role and the first location from the prompt, falling back to preferred and then current location. The destination controls the results and may require sign-in or additional filtering. No API key is needed. Hireloom no longer crawls employer sites, builds or downloads a listings index, or stores new search results. The old search endpoint returns HTTP 410 for older clients. Chat prompts remain part of the workspace. Existing chat history, saved jobs and tracked applications are preserved.
+Hireloom sends the extracted role, first location and filters to `POST /api/search-jobs`. The server requests up to 20 publicly indexed results in one Tavily basic search restricted to Naukri, Wellfound, Instahyre and Weekday. It accepts individual listing URLs, removes duplicates and filters by title, experience, mode and location. Search excerpts may be incomplete or stale. Coverage varies by board. Verify details before applying.
+
+To enable previews, use a free [Tavily account](https://www.tavily.com/pricing) with paid usage disabled. Set `TAVILY_API_KEY` in the server environment or Vercel Production and redeploy. Hosted search verifies the user's Supabase session using `SUPABASE_URL` and `SUPABASE_ANON_KEY` or `SUPABASE_PUBLISHABLE_KEY`. Never put the search key in public files. Without a key the four direct search links still work.
+
+Results live in the current browser session. Rerun a prompt after reload to fetch current previews. Saving, tracking or creating a CV for a job can keep a copy in your workspace. There is no listings database, crawler or scheduled search.
 
 ## How Hireloom scores a CV against a job description
 
@@ -83,7 +87,7 @@ Review alternative qualifications, education equivalencies, unsupported credenti
 
 - Open **Saved** to revisit bookmarked roles, including after deleting the original chat.
 - Keep prompts and matching responses as ordered turns in the same chat; start a separate chat only with “New search.” Editing a prompt refreshes that turn and later follow-ups whose resolved searches change instead of adding a new prompt; “Refine with a new prompt” is the way to add a follow-up turn.
-- A short follow-up such as “only remote ones” or “in Pune” updates the mode or location of the previous search. The chat shows the resulting query. Rerunning restores the links for that turn. Inline role and location edits are temporary.
+- A short follow-up such as “only remote ones” or “in Pune” updates the mode or location of the previous search. The chat shows the resulting query. Rerunning fetches new previews and restores the links for that turn. Inline role and location edits are temporary.
 - Search by voice with selectable English, German, Hindi, or English-Hindi recognition; review and edit the transcript before submitting a search.
 - Create an account and log in on any device (Supabase mode), or a local demo account whose password hash stays in this browser (default when Supabase is not configured).
 - Edit a candidate profile and preferences; add and remove skills.

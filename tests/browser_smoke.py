@@ -230,7 +230,12 @@ def main():
                        sourceUrl="https://example.org/", url="https://example.org/careers/42", skills=["Python"],
                        years="Not listed", reason="Python role", description="Python role", highlights=[], match=65, isLive=True)
             requests = []
-            context.on("request", lambda req: requests.append(req.url))
+            def search(route):
+                params = route.request.post_data_json
+                requests.append(params)
+                matches = [] if "hybrid" in params["filters"].lower() else [job]
+                route.fulfill(json={"jobs": matches})
+            context.route("**/api/search-jobs", search)
             page = context.new_page()
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
@@ -350,15 +355,11 @@ def main():
             page.locator("#search-query").fill("Only hybrid ones")
             page.locator("#search-query").press("Enter")
             query = page.evaluate("getChat().turns[1].searchQuery").lower()
-            assert not any("/api/search-jobs" in url for url in requests)
-            # Simulate an existing conversation from before search was retired.
-            page.evaluate("""job => {
-                Object.assign(getChat().turns[0], {jobs:[job], status:'ready', response:'Previous result', totalResults:1});
-                persist();
-                render();
-            }""", job)
-            action("rerun-prompt")
+            expect(page.locator(".search-previews").last).to_contain_text("No matching public listings")
             expect(page.locator(".job-card")).to_have_count(1)
+            assert "hybrid" in requests[-1]["filters"].lower()
+            assert all(set(params)=={"role","location","filters"} for params in requests)
+            assert page.evaluate("getChat().turns.every(turn=>!turn.jobs.length)")
             assert all(term in query for term in ("python", "hybrid", "bengaluru")) and "remote" not in query
             expect(page.locator(".conversation-turn")).to_have_count(2)
             action("save-job")

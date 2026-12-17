@@ -172,7 +172,8 @@ function persist() {
   if (cloud.enabled && workspaceUserId) cloud.queuePush(syncSnapshot, workspaceUserId);
 }
 function getChat() { return state.chats.find((chat) => chat.id === state.activeChatId) || state.chats[0]; }
-function getJob(id) { return jobs.find((job) => job.id === id) || state.chats.flatMap((chat)=>chat.turns||[]).flatMap((turn)=>turn.jobs||[]).find((job)=>job.id===id) || state.pinnedJobs.find(job=>job.id===id); }
+let searchPreviews=new WeakMap();
+function getJob(id) { return jobs.find((job) => job.id === id) || state.chats.flatMap((chat)=>chat.turns||[]).flatMap(turn=>[...(searchPreviews.get(turn)?.jobs||[]),...(turn.jobs||[])]).find((job)=>job.id===id) || state.pinnedJobs.find(job=>job.id===id); }
 function normalizeSkill(skill) {
   const aliases = { js:'JavaScript', javascript:'JavaScript', 'data pipelines':'Data pipelines', 'rest apis':'REST APIs', api:'APIs', 'machine learning':'Machine learning', ml:'Machine learning', 'product analytics':'Product analytics' };
   return aliases[String(skill).trim().toLowerCase()] || String(skill).trim();
@@ -477,13 +478,14 @@ function directSearchLinks({role,location,fresher}) {
     .map(([name,url,note])=>`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${name}${note?' · '+note:''} <span aria-hidden="true">↗</span></a>`).join('');
 }
 
-function renderDirectSearch(query) {
-  const terms=directSearchTerms(query);
+function renderDirectSearch(query,turn) {
+  const terms={...directSearchTerms(query),...searchPreviews.get(turn)};
   return `<div class="direct-search" data-fresher="${terms.fresher}">
     <div class="direct-fields">
       <label>Role or keyword<input class="direct-role" maxlength="70" value="${esc(terms.role)}" placeholder="All roles"></label>
       <label>Location<input class="direct-location" maxlength="50" value="${esc(terms.location)}" placeholder="All locations"></label>
     </div>
+    <button class="primary-button" data-action="fetch-jobs" type="button">Find jobs here</button>
     <div class="direct-links">${directSearchLinks(terms)}</div>
     <small>Opens in a new tab. Confirm location, experience and work mode on each site. Some searches require sign-in.</small>
   </div>`;
@@ -492,10 +494,11 @@ function renderDirectSearch(query) {
 function renderConversationTurn(turn,index,count) {
   const results=turn.jobs||[];
   const editing=editingPromptTurnId===turn.id;
-  const response=turn.status==='ready'&&turn.response?turn.response:'Check the role and location, then choose a site to see openings.';
+  const response=turn.status==='ready'&&turn.response?turn.response:'Search public listings here or open a job site directly.';
   return `<section class="conversation-turn" data-turn-id="${esc(turn.id)}"><div class="message-row user">${editing?`<div class="user-prompt-edit"><textarea class="prompt-edit-input" data-original="${esc(turn.query)}" aria-label="Edit prompt">${esc(turn.query)}</textarea><div class="prompt-edit-actions"><button class="secondary-button" type="button" data-action="cancel-prompt-edit">Cancel</button><button class="primary-button" type="button" data-action="save-prompt-edit" data-turn-id="${esc(turn.id)}" disabled>Save</button></div></div>`:`<div class="user-prompt-content"><div class="message-bubble">${esc(turn.query)}</div><div class="prompt-actions"><button class="prompt-icon-button" type="button" data-action="copy-prompt" data-turn-id="${esc(turn.id)}" aria-label="Copy prompt" title="Copy prompt">⧉</button><button class="prompt-icon-button" type="button" data-action="edit-prompt" data-turn-id="${esc(turn.id)}" aria-label="Edit prompt" title="Edit prompt">✎</button><button class="prompt-icon-button" type="button" data-action="rerun-prompt" data-turn-id="${esc(turn.id)}" aria-label="Rerun prompt" title="Rerun prompt">↻</button></div></div>`}</div><div class="message-row assistant"><div class="assistant-response"><span class="assistant-name">Hireloom</span><div class="message-bubble assistant-bubble">${esc(response)}</div></div></div>
     ${turn.searchQuery&&turn.searchQuery!==turn.query?`<p class="upload-note">Search prompt: ${esc(turn.searchQuery)}</p>`:''}
-    ${renderDirectSearch(turn.searchQuery||turn.query)}
+    <div class="search-previews" aria-live="polite">${renderSearchResults(turn)}</div>
+    ${renderDirectSearch(turn.searchQuery||turn.query,turn)}
     ${results.length?`<p class="upload-note">Previous results · Check availability with the employer.</p><div class="result-list">${results.map(job=>renderJobCard(job)).join('')}</div>`:''}
   </section>`;
 }
@@ -510,12 +513,12 @@ function renderChat() {
   return `<div class="chat-layout"><section class="chat-main">
     <div class="chat-heading"><span class="eyebrow">A calmer way to find your next role</span><h1>Good work starts with a good fit.</h1><p>Search Naukri, Wellfound, Instahyre and Weekday from one prompt.</p></div>
     <div class="conversation">
-      ${hasSearch?turns.map((turn,index)=>renderConversationTurn(turn,index,turns.length)).join(''):`<div class="assistant-intro"><div class="empty-icon">✳</div><h2>What job should we look for?</h2><p>Type or speak a role and location, or try an example.</p><div class="suggestion-list"><button class="suggestion-chip" data-query="Remote Python jobs in India, English, 2+ years experience">Remote Python jobs in India</button><button class="suggestion-chip" data-query="Data analyst, hybrid, London">Data analyst, hybrid, London</button><button class="suggestion-chip" data-query="Junior ML roles in Singapore">Junior ML roles in Singapore</button></div><span class="assistant-caption">Choose a site to open its search results.</span></div>`}
+      ${hasSearch?turns.map((turn,index)=>renderConversationTurn(turn,index,turns.length)).join(''):`<div class="assistant-intro"><div class="empty-icon">✳</div><h2>What job should we look for?</h2><p>Type or speak a role and location, or try an example.</p><div class="suggestion-list"><button class="suggestion-chip" data-query="Remote Python jobs in India, English, 2+ years experience">Remote Python jobs in India</button><button class="suggestion-chip" data-query="Data analyst, hybrid, London">Data analyst, hybrid, London</button><button class="suggestion-chip" data-query="Junior ML roles in Singapore">Junior ML roles in Singapore</button></div><span class="assistant-caption">We’ll show public job previews here when available.</span></div>`}
     </div>
     <div class="composer-wrap"><div class="filters-row">${(filters.length?filters:['Work mode','Location','Language']).map((filter)=>`<button class="filter-pill" data-action="filter-chip" data-filter="${esc(filter)}">${esc(filter)}${filter==='Work mode'||filter==='Location'||filter==='Language'?' ▾':''}</button>`).join('')}<button class="filter-pill" data-action="more-filters">＋ More filters</button><label class="voice-language-control"><span>Voice</span><select id="voice-language" aria-label="Voice search language">${voiceLanguageOptions.map(([value,label])=>`<option value="${value}" ${voiceLanguage===value?'selected':''}>${esc(label)}</option>`).join('')}</select></label></div>
       ${renderVoicePanel()}
       <form class="composer" id="search-form"><input id="search-query" name="query" value="${esc(voiceState.status==='review'?voiceState.queryDraft:voiceState.baseQuery||'')}" aria-label="Describe the job you want" placeholder="Ask a follow-up or search another role" autocomplete="off" /><button class="secondary-button voice-button ${voiceState.status==='listening'?'is-listening':''}" type="button" data-action="voice-search" aria-label="${voiceState.status==='listening'?'Listening; tap to stop':'Start voice search'}" aria-pressed="${voiceState.status==='listening'}">◉ <span>${voiceState.status==='listening'?'Listening':'Speak'}</span></button><button class="primary-button" type="submit">Send <span>↗</span></button></form>
-      <p class="assistant-caption">Prompts are saved in your chat history. ${cloud.enabled?'Your latest CV is parsed in memory and then stored privately in your account.':'Uploaded CVs are sent to the Hireloom server for in-memory parsing and are not retained.'} Your browser may use its speech service to transcribe voice; Hireloom does not save audio.</p>
+      <p class="assistant-caption">Prompts are saved in your chat history. Job keywords, location and filters are sent to Tavily for search. ${cloud.enabled?'Your latest CV is parsed in memory and then stored privately in your account.':'Uploaded CVs are sent to the Hireloom server for in-memory parsing and are not retained.'} Your browser may use its speech service to transcribe voice; Hireloom does not save audio.</p>
     </div>
   </section></div>`;
 }
@@ -550,12 +553,12 @@ function renderJobDetail() {
   const breakdown=match.rows.map(row=>`<section class="skills-block"><h4>${esc(row.label)} · ${Number((row.weight*row.fraction).toFixed(1))}/${row.weight}</h4><p>${esc(row.detail)}</p></section>`).join('');
   const preferredNote=match.preferred.length
     ? `<p>Preferred skills · +${Number(match.bonus.toFixed(1))}/5. Evidence for ${esc(match.optional.join(', ')||'none')}. Employer preferences: ${esc(match.preferred.join(', '))}.</p>` : '';
-  const routeCopy=job.isLive?`Found on ${esc(job.source)}. Track and apply opens the employer’s original listing and records the handoff in your pipeline.`:job.source==='Native'?'This prototype records the application in your tracker. No application is sent to a real employer.':'This assisted route records a reviewed handoff in your tracker.';
+  const routeCopy=job.preview?'This preview may be incomplete. CV matching uses the available excerpt. Confirm the full description and availability on '+esc(job.source)+'.':job.isLive?`Found on ${esc(job.source)}. Track and apply opens the employer’s original listing and records the handoff in your pipeline.`:job.source==='Native'?'This prototype records the application in your tracker. No application is sent to a real employer.':'This assisted route records a reviewed handoff in your tracker.';
   return `<div class="job-breadcrumb"><button class="back-link" data-action="back-jobs">Back to job discovery</button><span>•</span><span>${esc(job.source)} listing</span>${history?`<span class="pipeline-status">${esc(history.status||'Tracked')}</span>`:''}</div>
     ${approved?`<div class="job-intelligence-banner"><strong>CV ready for this role</strong><span>Tailored CV v${approved.version} is approved and ready to download.</span></div>`:''}
-    <header class="job-detail-hero"><div class="job-detail-title"><span class="eyebrow">${job.isLive?'Apply on the employer site':job.source==='Native'?'Hireloom application':'Assisted application'}</span><h1>${esc(job.title)}</h1><div class="detail-company"><strong>${esc(job.company)}</strong><span>•</span><span>${esc(job.location)}</span><span>•</span><span>Posted ${esc(postingAge(job))}</span></div><div class="tag-row detail-tags"><span class="tag primary">${esc(job.source)}</span><span class="tag ${job.mode==='Remote'?'green':''}">${esc(job.mode)}</span><span class="tag">Experience · ${esc(job.years||'Not listed')}</span></div></div><button class="secondary-button job-save-button" data-action="save-job" data-id="${esc(job.id)}">${state.savedJobs.includes(job.id)?'♥ Saved':'♡ Save job'}</button></header>
+    <header class="job-detail-hero"><div class="job-detail-title"><span class="eyebrow">${job.preview?'Job board preview':job.isLive?'Apply on the employer site':job.source==='Native'?'Hireloom application':'Assisted application'}</span><h1>${esc(job.title)}</h1><div class="detail-company"><strong>${esc(job.company)}</strong><span>•</span><span>${esc(job.location)}</span><span>•</span><span>Posted ${esc(postingAge(job))}</span></div><div class="tag-row detail-tags"><span class="tag primary">${esc(job.source)}</span><span class="tag ${job.mode==='Remote'?'green':''}">${esc(job.mode)}</span><span class="tag">Experience · ${esc(job.years||'Not listed')}</span></div></div><button class="secondary-button job-save-button" data-action="save-job" data-id="${esc(job.id)}">${state.savedJobs.includes(job.id)?'♥ Saved':'♡ Save job'}</button></header>
     <div class="job-detail-grid"><article class="card job-detail-main"><div class="job-card-heading"><div><span class="eyebrow">Role overview</span><h2>${job.isLive?'Description preview':'About this role'}</h2></div><span class="language-note">${esc(job.languages?.length?job.languages.join(' · '):'Language not listed')}</span></div><p class="job-lead">${esc(jobDescriptionPreview(job))}</p>
-    ${job.isLive&&job.url?`<p class="job-source-link"><a href="${esc(job.url)}" target="_blank" rel="noopener noreferrer">Read full employer posting</a></p>`:''}
+    ${job.isLive&&job.url?`<p class="job-source-link"><a href="${esc(job.url)}" target="_blank" rel="noopener noreferrer">Read full posting</a></p>`:''}
     <div class="job-description">
     ${job.highlights?.length?`<section><h3>What you’ll work on</h3><ul>${job.highlights.map(item=>`<li>${esc(item)}</li>`).join('')}</ul></section>`:''}
     <section><h3>Skills mentioned</h3>${job.skills.length?`<div class="tag-row">${job.skills.map(skill=>`<span class="tag">${esc(skill)}</span>`).join('')}</div>`:'<p>No skills were identified in the indexed posting.</p>'}</section>
@@ -658,7 +661,7 @@ function renderSettings() {
   if (state.settingsTab==='notifications') body='<h3>Notifications</h3><p>New-match alerts and application reminders are unavailable in this version.</p>';
   if (state.settingsTab==='privacy') body=`<h3>Privacy</h3><div class="setting-row"><div class="setting-row-copy"><strong>Export my data</strong><small>Download your profile, saved roles and tracker as JSON.</small></div><button class="secondary-button" data-action="export-data">Export data</button></div><div class="setting-row"><div class="setting-row-copy"><strong>${cloud.enabled?'Delete my account':'Delete local demo data'}</strong><small>${cloud.enabled?'Permanently remove your login, profile, chats, tracker and stored CV.':'Remove saved profile, chats, CV filename and applications from this browser.'}</small></div><button class="danger-button" data-action="delete-data">${cloud.enabled?'Delete account':'Delete data'}</button></div><div class="setting-row"><div class="setting-row-copy"><strong>CV handling</strong><small>${cloud.enabled?'Your latest CV (PDF only, up to 1 MB) is parsed in memory, then stored privately in your account. Uploading a new CV replaces it.':'Uploaded CVs are sent to the Hireloom server, parsed in memory and not retained by the app.'}</small></div><span class="tag green">${cloud.enabled?'Private storage':'In-memory processing'}</span></div>`;
   if (state.settingsTab==='language') body=`<h3>Language</h3><div class="setting-row"><div class="setting-row-copy"><strong>Interface language</strong><small>Choose the language used in Hireloom.</small></div><select class="settings-select" disabled><option>English</option></select></div>`;
-  if (state.settingsTab==='help') body=`<h3>Help and terms</h3><div class="setting-row"><div class="setting-row-copy"><strong>About this MVP</strong><small>Search links open external sites. Hireloom does not download or store their listings.</small></div><span class="tag">Demo</span></div><div class="setting-row"><div class="setting-row-copy"><strong>Human review</strong><small>You review your profile, CV edits and application status. Authorization and salary answers are never generated.</small></div></div>`;
+  if (state.settingsTab==='help') body=`<h3>Help and terms</h3><div class="setting-row"><div class="setting-row-copy"><strong>About this MVP</strong><small>Search uses publicly indexed previews. Results may be incomplete. Only jobs you save or track are kept.</small></div><span class="tag">Demo</span></div><div class="setting-row"><div class="setting-row-copy"><strong>Human review</strong><small>You review your profile, CV edits and application status. Authorization and salary answers are never generated.</small></div></div>`;
   return `<div class="page-head"><div class="page-head-copy"><span class="eyebrow">Account controls</span><h1>Settings</h1><p class="subhead">Manage your profile, privacy and account.</p></div></div><div class="settings-layout"><nav class="card settings-nav">${tabs.map(([id,label])=>`<button class="${state.settingsTab===id?'active':''}" data-settings-tab="${id}">${label}</button>`).join('')}</nav><section class="card settings-content">${body}</section></div>`;
 }
 
@@ -903,6 +906,7 @@ function syncSnapshot() {
   return {...rest,pinnedJobs,chats};
 }
 function resetSearchCaches() {
+  searchPreviews=new WeakMap();
   pendingCvFile=null;pendingConsentFile=null;editingPromptTurnId=null;pendingDeleteChatId=null;
 }
 async function enterCloudWorkspace(user,fallbackName='') {
@@ -1227,12 +1231,57 @@ function copyPromptText(query) {
 function startChatSearches(chat) {
   if(chat && state.view==='chat')render();
 }
-function startLiveSearch(chat,force=false,turnId=null) {
+function renderSearchResults(turn) {
+  const entry=searchPreviews.get(turn);
+  if(!entry)return '';
+  const label=[entry.role,entry.location,entry.filters].filter(Boolean).join(' · ');
+  const message=entry.loading?'Searching public listings…':entry.error||
+    (entry.jobs.length?`${entry.jobs.length} job preview${entry.jobs.length===1?'':'s'} · Check availability on the listing site.`:'No matching public listings found. Try another role or search the sites directly.');
+  return `<p class="upload-note">${esc(label)}</p><p>${esc(message)}</p>${entry.jobs.length?`<div class="result-list">${entry.jobs.map(renderJobCard).join('')}</div>`:''}`;
+}
+
+async function startLiveSearch(chat,force=false,turnId=null,override=null) {
   const turn=chat?.turns?.find(item=>item.id===turnId)||latestTurn(chat);
   if(!turn||(!force&&turn.resultsCaptured))return;
-  Object.assign(turn,{status:'external',response:'',jobs:[],sources:[],totalResults:0,resultsCaptured:true});
+  const query=turn.searchQuery||turn.query;
+  const terms=directSearchTerms(query);
+  const {role,location}=override||terms;
+  const mode=query.match(/\b(remote|hybrid|on-?site)\b/i)?.[0]||'';
+  const level=terms.fresher?'fresher':query.match(/\b(junior|senior|internship|mid[- ]level)\b/i)?.[0]||'';
+  const years=query.match(/\b\d{1,2}(?:\s*[-–]\s*\d{1,2})?\s*\+?\s*(?:years?|yrs?)\b/i)?.[0]||'';
+  const filters=[mode,level,years].filter(Boolean).join(' ');
+  searchPreviews.get(turn)?.controller.abort();
+  const controller=new AbortController();
+  const entry={role,location,filters,loading:true,controller,jobs:[]};
+  searchPreviews.set(turn,entry);
+  if(!turn.jobs?.length)Object.assign(turn,{status:'external',response:'',resultsCaptured:true});
   persist();
   if(state.activeChatId===chat.id&&state.view==='chat')render();
+  const timer=setTimeout(()=>controller.abort(),21000);
+  try {
+    const headers={'Content-Type':'application/json'};
+    if(cloud.enabled){
+      const token=await cloud.searchToken();
+      if(!token)throw Error();
+      headers.Authorization='Bearer '+token;
+    }
+    const response=await fetch('/api/search-jobs',{method:'POST',headers,signal:controller.signal,
+      body:JSON.stringify({role,location,filters})});
+    const payload=await response.json();
+    if(!response.ok)entry.error=payload.error||'Search is unavailable.';
+    else if(Array.isArray(payload.jobs))entry.jobs=payload.jobs;
+    else throw Error();
+  }catch{
+    entry.error='Could not load job previews. Retry or use the direct links.';
+  }finally{
+    clearTimeout(timer);
+    entry.loading=false;
+    if(searchPreviews.get(turn)===entry&&state.activeChatId===chat.id&&state.view==='chat'){
+      const section=$$('.conversation-turn').find(node=>node.dataset.turnId===turn.id);
+      const target=section?.querySelector('.search-previews');
+      if(target)target.innerHTML=renderSearchResults(turn);
+    }
+  }
 }
 function toast(message,type='') {
   const region=$('#toast-region'), item=document.createElement('div');
@@ -1462,10 +1511,16 @@ document.addEventListener('click',(event)=>{
     case 'cancel-prompt-edit':editingPromptTurnId=null;render();break;
     case 'save-prompt-edit':{const turn=getChat()?.turns?.find((item)=>item.id===action.dataset.turnId),input=action.closest('.conversation-turn')?.querySelector('.prompt-edit-input'),query=String(input?.value||'').trim();if(!turn||!query||query===turn.query.trim())break;editingPromptTurnId=null;editPromptInPlace(getChat(),turn,query);toast('Prompt updated and results refreshed.','success');break;}
     case 'copy-prompt':{const turn=getChat()?.turns?.find((item)=>item.id===action.dataset.turnId);if(turn)copyPromptText(turn.query).then(()=>toast('Prompt copied.','success')).catch(()=>toast('Could not copy the prompt.','error'));break;}
+    case 'fetch-jobs':
     case 'rerun-prompt':{
       const turn=getChat()?.turns?.find(item=>item.id===action.dataset.turnId);
       const panel=action.closest('.conversation-turn')?.querySelector('.direct-search');
-      if(turn&&panel){panel.outerHTML=renderDirectSearch(turn.searchQuery||turn.query);toast('Search links refreshed.','success');}
+      if(turn&&panel){
+        const override=action.dataset.action==='fetch-jobs'?{
+          role:panel.querySelector('.direct-role').value.trim(),location:panel.querySelector('.direct-location').value.trim()
+        }:null;
+        startLiveSearch(getChat(),true,turn.id,override);
+      }
       break;
     }
     case 'edit-search':showSearchEdit();break;
