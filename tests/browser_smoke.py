@@ -229,8 +229,8 @@ def main():
                        mode="Remote", eligible=["India"], languages=[], source="Twilio", posted="Today",
                        sourceUrl="https://example.org/", url="https://example.org/careers/42", skills=["Python"],
                        years="Not listed", reason="Python role", description="Python role", highlights=[], match=65, isLive=True)
-            context.route("**/api/search-jobs?**", lambda r: r.fulfill(content_type="application/json",
-                          body=json.dumps({"jobs": [job], "sources": [{"name": "Twilio", "ok": True}]})))
+            requests = []
+            context.on("request", lambda req: requests.append(req.url))
             page = context.new_page()
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
@@ -335,17 +335,24 @@ def main():
             nav("chat")
             page.locator("#search-query").fill("Python in Bengaluru")
             page.locator("#search-query").press("Enter")
-            expect(page.locator(".job-card")).to_have_count(1)
+            expect(page.locator(".assistant-bubble")).to_contain_text("Job search is unavailable")
             action("edit-prompt")
             expect(page.locator("[data-action=save-prompt-edit]")).to_be_disabled()
             page.locator(".prompt-edit-input").fill("Remote Python in Bengaluru")
             action("save-prompt-edit")
             expect(page.locator(".conversation-turn")).to_have_count(1)
             page.locator("#search-query").fill("Only hybrid ones")
-            with page.expect_request(lambda r: "/api/search-jobs?" in r.url) as followup:
-                page.locator("#search-query").press("Enter")
-            from urllib.parse import parse_qs, urlsplit
-            query = parse_qs(urlsplit(followup.value.url).query)["q"][0].lower()
+            page.locator("#search-query").press("Enter")
+            query = page.evaluate("getChat().turns[1].searchQuery").lower()
+            assert not any("/api/search-jobs" in url for url in requests)
+            # Simulate an existing conversation from before search was retired.
+            page.evaluate("""job => {
+                Object.assign(getChat().turns[0], {jobs:[job], status:'ready', response:'Previous result', totalResults:1});
+                persist();
+                render();
+            }""", job)
+            action("rerun-prompt")
+            expect(page.locator(".job-card")).to_have_count(1)
             assert all(term in query for term in ("python", "hybrid", "bengaluru")) and "remote" not in query
             expect(page.locator(".conversation-turn")).to_have_count(2)
             action("save-job")

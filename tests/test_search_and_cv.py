@@ -1,12 +1,8 @@
-import gzip
-import json
 import unittest
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import server
-from scripts import refresh_job_index
 
 
 class CareerSearchTests(unittest.TestCase):
@@ -52,38 +48,21 @@ class CareerSearchTests(unittest.TestCase):
             self.assertEqual(job["jdSignals"]["credentials"], ["PMP"])
             self.assertEqual(job["jdSignals"]["languages"], ["Hindi"])
             self.assertNotIn("minYears", job["jdSignals"])
-    def setUp(self):
-        server._search_live_jobs_cached.cache_clear()
-
-    def test_incomplete_release_index_falls_back_to_bundle(self):
-        with TemporaryDirectory() as temporary:
-            release = Path(temporary) / "release.json.gz"
-            with gzip.open(release, "wt", encoding="utf-8") as stream:
-                json.dump({"jobs": [], "job_count": 100}, stream)
-            bundled = {"jobs": [{"id": "fallback"}], "job_count": 1}
-            with patch.object(server, "_refresh_remote_job_index", return_value=release), \
-                 patch.object(server, "JOB_INDEX_PATH", Path(temporary) / "absent"), \
-                 patch.object(server, "_load_bundled_job_index", return_value=bundled):
-                self.assertEqual(server.load_job_index(), bundled)
+    def test_retired_search_has_no_outbound_requests(self):
+        from unittest.mock import Mock
+        handler = object.__new__(server.Handler)
+        handler.path = "/api/search-jobs?q=python"
+        handler.send_json = Mock()
+        with patch.object(server, "urlopen") as request:
+            handler.do_GET()
+        request.assert_not_called()
+        status, body = handler.send_json.call_args.args
+        self.assertEqual(status, 410)
+        self.assertIn("unavailable", body["error"])
 
     def test_generic_non_technical_skills_are_detected(self):
         skills = server.known_skills("Experienced in patient care, payroll, procurement and food safety.")
         self.assertEqual(skills, ["Payroll", "Procurement", "Patient care", "Food safety"])
-
-    def test_empty_feed_is_reported_as_a_failure(self):
-        source = {"company": "Empty Co", "provider": "greenhouse", "slug": "empty"}
-        with patch.object(server, "fetch_json_value", return_value={"jobs": []}), patch("scripts.refresh_job_index.time.sleep"):
-            jobs, error = refresh_job_index.fetch_source(source)
-        self.assertEqual(jobs, [])
-        self.assertIn("no records", error.lower())
-
-    def test_repeated_search_uses_cached_result(self):
-        index = {"jobs": [], "source_count": 300, "successful_sources": 300,
-                 "failed_sources": [], "generated_at": "cache-test"}
-        with patch.object(server, "load_job_index", return_value=index) as load:
-            server.search_live_jobs("accounting in india")
-            server.search_live_jobs("accounting in india")
-        self.assertEqual(load.call_count, 3)  # outer freshness checks plus one cached scan
 
     def test_contextual_locations(self):
         self.assertEqual(server.query_location_terms("help us build a global brand"), [])
@@ -191,35 +170,6 @@ class CareerSearchTests(unittest.TestCase):
         self.assertEqual(job["location"], "London")
         self.assertEqual(job["skills"], ["React"])
 
-    def test_search_uses_300_company_index(self):
-        source = {"company": "Twilio", "provider": "greenhouse", "slug": "twilio",
-                  "careers_url": "https://job-boards.greenhouse.io/twilio"}
-        posting = {"id": 42, "title": "Python Engineer", "location": {"name": "Bengaluru"},
-                   "absolute_url": "https://example.org/careers/42", "first_published": "2025-01-01T12:00:00Z"}
-        job = server.normalize_public_job(source, posting)
-        index = {"jobs": [job], "source_count": 300, "successful_sources": 298,
-                 "failed_sources": [{"company": "Example"}], "generated_at": "2026-11-19T00:00:00Z"}
-        with patch.object(server, "load_job_index", return_value=index):
-            result = server.search_live_jobs("Python in Bengaluru")
-        self.assertEqual(result["jobs"], [job])
-        self.assertEqual(result["sources"][0]["name"], "300 company career pages")
-        self.assertEqual(result["sources"][0]["successful"], 298)
-
-    def test_registry_has_301_unique_sources(self):
-        sources = refresh_job_index.load_registry()
-        self.assertEqual(len(sources), 301)
-        self.assertEqual(len({(source["provider"], source["slug"]) for source in sources}), len(sources))
-        self.assertEqual({source["provider"] for source in sources}, {"greenhouse", "ashby", "lever", "career-html"})
-
-    def test_checked_in_index_is_complete(self):
-        server._load_bundled_job_index.cache_clear()
-        with patch.object(server, "JOB_INDEX_REMOTE_URL", ""), patch.object(server, "JOB_INDEX_PATH", Path("missing-index.gz")):
-            index = server.load_job_index()
-        self.assertEqual(index["source_count"], 300)
-        self.assertGreaterEqual(index["successful_sources"], 270)
-        self.assertEqual(len(index["jobs"]), index["job_count"])
-        self.assertGreater(index["job_count"], 0)
-
     def test_pdf_export_and_parse_round_trip(self):
         pdf = server.make_pdf({"version": {"profile": {
             "name": "Test Candidate", "email": "test@example.org", "phone": "+91 90000 00000",
@@ -322,17 +272,3 @@ class SearchRelevanceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
-
-class PostedLabelTests(unittest.TestCase):
-    def test_posted_label_is_recomputed_for_cached_results(self):
-        from unittest import mock
-        import time
-        three_days_ago = str(int(time.time()) - 3 * 86400)
-        cached = {"jobs": [{"id": "x", "published": three_days_ago, "posted": "Today"}], "sources": []}
-        with mock.patch.object(server, "load_job_index", return_value={"jobs": []}), \
-             mock.patch.object(server, "_search_live_jobs_cached", return_value=cached):
-            result = server.search_live_jobs("python", "India")
-        self.assertEqual(result["jobs"][0]["posted"], "3 days ago")
-        # The cached object itself must not be mutated.
-        self.assertEqual(cached["jobs"][0]["posted"], "Today")

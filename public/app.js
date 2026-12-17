@@ -138,13 +138,9 @@ function loadAuth() {
   } catch { return {accounts:[],lastEmail:''}; }
 }
 let authData=loadAuth(), authMode='login', authMessage='', authDraft={name:'',email:''};
-let liveSearch={chatId:null,turnId:null,query:'',status:'idle',jobs:[],sources:[]};
 let pendingDeleteChatId=null;
 let editingPromptTurnId=null;
 let lastRenderedRoute=null;
-const liveSearchByTurn=new Map();
-const liveSearchRequestByTurn=new Map();
-let liveSearchSequence=0;
 const voiceLanguageOptions=[
   ['en-IN','English (India)'],['en-GB','English (UK)'],['en-US','English (US)'],
   ['de-DE','German (Germany)'],['hi-IN','Hindi (India)'],['en-IN-mixed','English + Hindi (best effort)']
@@ -176,7 +172,7 @@ function persist() {
   if (cloud.enabled && workspaceUserId) cloud.queuePush(syncSnapshot, workspaceUserId);
 }
 function getChat() { return state.chats.find((chat) => chat.id === state.activeChatId) || state.chats[0]; }
-function getJob(id) { return jobs.find((job) => job.id === id) || liveSearch.jobs.find((job) => job.id === id) || [...liveSearchByTurn.values()].flatMap((search) => search.jobs || []).find((job) => job.id === id) || state.chats.flatMap((chat)=>chat.turns||[]).flatMap((turn)=>turn.jobs||[]).find((job)=>job.id===id) || state.pinnedJobs.find(job=>job.id===id); }
+function getJob(id) { return jobs.find((job) => job.id === id) || state.chats.flatMap((chat)=>chat.turns||[]).flatMap((turn)=>turn.jobs||[]).find((job)=>job.id===id) || state.pinnedJobs.find(job=>job.id===id); }
 function normalizeSkill(skill) {
   const aliases = { js:'JavaScript', javascript:'JavaScript', 'data pipelines':'Data pipelines', 'rest apis':'REST APIs', api:'APIs', 'machine learning':'Machine learning', ml:'Machine learning', 'product analytics':'Product analytics' };
   return aliases[String(skill).trim().toLowerCase()] || String(skill).trim();
@@ -287,7 +283,6 @@ function matchScore(job) {
 const {atsScoreForProfile,workModePenalty,jdMatch}=window.HireloomScoring;
 function atsScore() { return atsScoreForProfile(state.profile); }
 function tokensForSearch(query) { return String(query).toLowerCase().replace(/\b\d+\+?\s*(years?|yrs?)\b/g,' ').match(/[a-z][a-z0-9+#.-]*/g) || []; }
-// Search results arrive in their final relevance order from /api/search-jobs.
 function snapshotJob(job) {
   return {...job,fitScore:matchScore(job),description:String(job.description||'').slice(0,900),highlights:(job.highlights||[]).slice(0,3).map((value)=>String(value).slice(0,220)),skills:job.skills||[]};
 }
@@ -454,18 +449,12 @@ function renderVoicePanel() {
 }
 
 function renderConversationTurn(turn,index,count) {
-  const search=liveSearchByTurn.get(turn.id),status=search?.status||turn.status;
-  const searching=status==='loading'||status==='unloaded';
-  const liveReady=status==='ready',feedFailed=status==='error';
-  const results=turn.resultsCaptured?turn.jobs:(liveReady?search?.jobs||[]:[]);
-  const feedNames=(turn.sources?.length?turn.sources:search?.sources||[]).filter((source)=>source.ok).map((source)=>source.name);
+  const results=turn.jobs||[];
   const editing=editingPromptTurnId===turn.id;
-  const response=turn.response||(liveReady?'Here are the closest matching roles I found.':feedFailed?'I couldn’t load the company job index for this search. You can retry it.':'I’m searching current company listings for this request.');
-  return `<section class="conversation-turn" data-turn-id="${esc(turn.id)}"><div class="message-row user">${editing?`<div class="user-prompt-edit"><textarea class="prompt-edit-input" data-original="${esc(turn.query)}" aria-label="Edit prompt">${esc(turn.query)}</textarea><div class="prompt-edit-actions"><button class="secondary-button" type="button" data-action="cancel-prompt-edit">Cancel</button><button class="primary-button" type="button" data-action="save-prompt-edit" data-turn-id="${esc(turn.id)}" disabled>Save</button></div></div>`:`<div class="user-prompt-content"><div class="message-bubble">${esc(turn.query)}</div><div class="prompt-actions"><button class="prompt-icon-button" type="button" data-action="copy-prompt" data-turn-id="${esc(turn.id)}" aria-label="Copy prompt" title="Copy prompt">⧉</button><button class="prompt-icon-button" type="button" data-action="edit-prompt" data-turn-id="${esc(turn.id)}" aria-label="Edit prompt" title="Edit prompt">✎</button><button class="prompt-icon-button" type="button" data-action="rerun-prompt" data-turn-id="${esc(turn.id)}" aria-label="Rerun prompt" title="Rerun prompt">↻</button></div></div>`}</div><div class="message-row assistant"><div class="assistant-response"><span class="assistant-name">Hireloom</span><div class="message-bubble assistant-bubble">${searching?'<span class="typing-indicator">Searching current listings…</span>':esc(response)}</div></div></div>
-    ${turn.searchQuery&&turn.searchQuery!==turn.query?`<p class="upload-note">Searching for ${esc(turn.searchQuery)}</p>`:''}
-    ${searching?`<div class="empty-state turn-loading"><div class="empty-icon">⌕</div><h3>Finding roles for this prompt…</h3><p>Searching the company job index while keeping your earlier messages here.</p></div>`:`<div class="result-head"><span><strong>${Number(turn.totalResults??results.length)} ${Number(turn.totalResults??results.length)===1?'role':'roles'}</strong> ${liveReady?`${feedNames.length?`from ${esc(feedNames.join(' + '))}`:'from company career pages'}, ranked by relevance and fit`:feedFailed?'company job index unavailable':'matching roles'}</span></div>
-    ${turn.totalResults>results.length&&turn.resultsCaptured?'<p class="upload-note">Showing a saved preview. Rerun this prompt for current openings.</p>':''}
-    ${results.length?`<div class="result-list">${results.map((job)=>renderJobCard(job)).join('')}</div>`:turn.totalResults>0?'':`<div class="empty-state"><div class="empty-icon">⌕</div><h3>${feedFailed?'The company job index is unavailable':liveReady?'No current listings matched this prompt':'No roles matched this prompt'}</h3><p>${feedFailed?'Retry this prompt in a moment.':'Try another title, location, or work mode in a follow-up prompt.'}</p>${liveReady?'<span class="assistant-caption">Listings can change. Confirm details on the original source before applying.</span>':''}</div>`}`}
+  const response=turn.status==='ready'&&turn.response?turn.response:'Job search is unavailable. You can still review saved jobs and track applications.';
+  return `<section class="conversation-turn" data-turn-id="${esc(turn.id)}"><div class="message-row user">${editing?`<div class="user-prompt-edit"><textarea class="prompt-edit-input" data-original="${esc(turn.query)}" aria-label="Edit prompt">${esc(turn.query)}</textarea><div class="prompt-edit-actions"><button class="secondary-button" type="button" data-action="cancel-prompt-edit">Cancel</button><button class="primary-button" type="button" data-action="save-prompt-edit" data-turn-id="${esc(turn.id)}" disabled>Save</button></div></div>`:`<div class="user-prompt-content"><div class="message-bubble">${esc(turn.query)}</div><div class="prompt-actions"><button class="prompt-icon-button" type="button" data-action="copy-prompt" data-turn-id="${esc(turn.id)}" aria-label="Copy prompt" title="Copy prompt">⧉</button><button class="prompt-icon-button" type="button" data-action="edit-prompt" data-turn-id="${esc(turn.id)}" aria-label="Edit prompt" title="Edit prompt">✎</button><button class="prompt-icon-button" type="button" data-action="rerun-prompt" data-turn-id="${esc(turn.id)}" aria-label="Rerun prompt" title="Rerun prompt">↻</button></div></div>`}</div><div class="message-row assistant"><div class="assistant-response"><span class="assistant-name">Hireloom</span><div class="message-bubble assistant-bubble">${esc(response)}</div></div></div>
+    ${turn.searchQuery&&turn.searchQuery!==turn.query?`<p class="upload-note">Search prompt: ${esc(turn.searchQuery)}</p>`:''}
+    ${results.length?`<p class="upload-note">Previous results · Check availability with the employer.</p><div class="result-list">${results.map(job=>renderJobCard(job)).join('')}</div>`:''}
   </section>`;
 }
 
@@ -477,14 +466,14 @@ function renderChat() {
   if(placeFilter)filters.push(placeFilter.replace(/\b\w/g,(letter)=>letter.toUpperCase()));
   if(/english/i.test(query))filters.push('English');
   return `<div class="chat-layout"><section class="chat-main">
-    <div class="chat-heading"><span class="eyebrow">A calmer way to find your next role</span><h1>Good work starts with a good fit.</h1><p>Tell me what you’re looking for. I’ll bring the right roles into one place.</p></div>
+    <div class="chat-heading"><span class="eyebrow">A calmer way to find your next role</span><h1>Good work starts with a good fit.</h1><p>Job search is unavailable. Saved jobs and applications are still accessible.</p></div>
     <div class="conversation">
-      ${hasSearch?turns.map((turn,index)=>renderConversationTurn(turn,index,turns.length)).join(''):`<div class="assistant-intro"><div class="empty-icon">✳</div><h2>What job should we look for?</h2><p>Type a search in your own words, or start with one of these.</p><div class="suggestion-list"><button class="suggestion-chip" data-query="Remote Python jobs in India, English, 2+ years experience">Remote Python jobs in India</button><button class="suggestion-chip" data-query="Data analyst, hybrid, London">Data analyst, hybrid, London</button><button class="suggestion-chip" data-query="Junior ML roles in Singapore">Junior ML roles in Singapore</button></div><span class="assistant-caption">Your confirmed profile helps make the matches more useful.</span></div>`}
+      ${hasSearch?turns.map((turn,index)=>renderConversationTurn(turn,index,turns.length)).join(''):`<div class="assistant-intro"><div class="empty-icon">✳</div><h2>Plan your next search</h2><p>Save a prompt in this chat for later.</p><div class="suggestion-list"><button class="suggestion-chip" data-query="Remote Python jobs in India, English, 2+ years experience">Remote Python jobs in India</button><button class="suggestion-chip" data-query="Data analyst, hybrid, London">Data analyst, hybrid, London</button><button class="suggestion-chip" data-query="Junior ML roles in Singapore">Junior ML roles in Singapore</button></div><span class="assistant-caption">No job source is connected.</span></div>`}
     </div>
     <div class="composer-wrap"><div class="filters-row">${(filters.length?filters:['Work mode','Location','Language']).map((filter)=>`<button class="filter-pill" data-action="filter-chip" data-filter="${esc(filter)}">${esc(filter)}${filter==='Work mode'||filter==='Location'||filter==='Language'?' ▾':''}</button>`).join('')}<button class="filter-pill" data-action="more-filters">＋ More filters</button><label class="voice-language-control"><span>Voice</span><select id="voice-language" aria-label="Voice search language">${voiceLanguageOptions.map(([value,label])=>`<option value="${value}" ${voiceLanguage===value?'selected':''}>${esc(label)}</option>`).join('')}</select></label></div>
       ${renderVoicePanel()}
       <form class="composer" id="search-form"><input id="search-query" name="query" value="${esc(voiceState.status==='review'?voiceState.queryDraft:voiceState.baseQuery||'')}" aria-label="Describe the job you want" placeholder="Ask a follow-up or search another role" autocomplete="off" /><button class="secondary-button voice-button ${voiceState.status==='listening'?'is-listening':''}" type="button" data-action="voice-search" aria-label="${voiceState.status==='listening'?'Listening; tap to stop':'Start voice search'}" aria-pressed="${voiceState.status==='listening'}">◉ <span>${voiceState.status==='listening'?'Listening':'Speak'}</span></button><button class="primary-button" type="submit">Send <span>↗</span></button></form>
-      <p class="assistant-caption">Search text and location are sent to Hireloom for matching, but not to job providers. Profile data is not sent to job providers. ${cloud.enabled?'Your latest CV is parsed in memory and then stored privately in your account.':'Uploaded CVs are sent to the Hireloom server for in-memory parsing and are not retained.'} Your browser may use its speech service to transcribe voice; Hireloom does not save audio.</p>
+      <p class="assistant-caption">Prompts are saved in your chat history. ${cloud.enabled?'Your latest CV is parsed in memory and then stored privately in your account.':'Uploaded CVs are sent to the Hireloom server for in-memory parsing and are not retained.'} Your browser may use its speech service to transcribe voice; Hireloom does not save audio.</p>
     </div>
   </section></div>`;
 }
@@ -627,7 +616,7 @@ function renderSettings() {
   if (state.settingsTab==='notifications') body='<h3>Notifications</h3><p>New-match alerts and application reminders are unavailable in this version.</p>';
   if (state.settingsTab==='privacy') body=`<h3>Privacy</h3><div class="setting-row"><div class="setting-row-copy"><strong>Export my data</strong><small>Download your profile, saved roles and tracker as JSON.</small></div><button class="secondary-button" data-action="export-data">Export data</button></div><div class="setting-row"><div class="setting-row-copy"><strong>${cloud.enabled?'Delete my account':'Delete local demo data'}</strong><small>${cloud.enabled?'Permanently remove your login, profile, chats, tracker and stored CV.':'Remove saved profile, chats, CV filename and applications from this browser.'}</small></div><button class="danger-button" data-action="delete-data">${cloud.enabled?'Delete account':'Delete data'}</button></div><div class="setting-row"><div class="setting-row-copy"><strong>CV handling</strong><small>${cloud.enabled?'Your latest CV (PDF only, up to 1 MB) is parsed in memory, then stored privately in your account. Uploading a new CV replaces it.':'Uploaded CVs are sent to the Hireloom server, parsed in memory and not retained by the app.'}</small></div><span class="tag green">${cloud.enabled?'Private storage':'In-memory processing'}</span></div>`;
   if (state.settingsTab==='language') body=`<h3>Language</h3><div class="setting-row"><div class="setting-row-copy"><strong>Interface language</strong><small>Choose the language used in Hireloom.</small></div><select class="settings-select" disabled><option>English</option></select></div>`;
-  if (state.settingsTab==='help') body=`<h3>Help and terms</h3><div class="setting-row"><div class="setting-row-copy"><strong>About this MVP</strong><small>Search reads a daily index of open roles from 300 company career pages. Your prompt location takes priority over your profile locations.</small></div><span class="tag">Demo</span></div><div class="setting-row"><div class="setting-row-copy"><strong>Human review</strong><small>You review your profile, CV edits and application status. Authorization and salary answers are never generated.</small></div></div>`;
+  if (state.settingsTab==='help') body=`<h3>Help and terms</h3><div class="setting-row"><div class="setting-row-copy"><strong>About this MVP</strong><small>Job search is unavailable. You can review saved jobs and track applications.</small></div><span class="tag">Demo</span></div><div class="setting-row"><div class="setting-row-copy"><strong>Human review</strong><small>You review your profile, CV edits and application status. Authorization and salary answers are never generated.</small></div></div>`;
   return `<div class="page-head"><div class="page-head-copy"><span class="eyebrow">Account controls</span><h1>Settings</h1><p class="subhead">Manage your profile, privacy and account.</p></div></div><div class="settings-layout"><nav class="card settings-nav">${tabs.map(([id,label])=>`<button class="${state.settingsTab===id?'active':''}" data-settings-tab="${id}">${label}</button>`).join('')}</nav><section class="card settings-content">${body}</section></div>`;
 }
 
@@ -866,7 +855,6 @@ function syncSnapshot() {
 }
 function resetSearchCaches() {
   pendingCvFile=null;pendingConsentFile=null;editingPromptTurnId=null;pendingDeleteChatId=null;
-  liveSearchByTurn.clear();liveSearchRequestByTurn.clear();liveSearch={chatId:null,turnId:null,query:'',status:'idle',jobs:[],sources:[]};
 }
 async function enterCloudWorkspace(user,fallbackName='') {
   let remote=null;
@@ -1188,59 +1176,14 @@ function copyPromptText(query) {
   const copied=document.execCommand('copy');field.remove();return copied?Promise.resolve():Promise.reject(new Error('Clipboard access is unavailable.'));
 }
 function startChatSearches(chat) {
-  if(!chat?.turns?.length)return;
-  for(const turn of chat.turns){if(!turn.resultsCaptured)startLiveSearch(chat,false,turn.id);}
-  const latest=latestTurn(chat),cached=latest&&liveSearchByTurn.get(latest.id);
-  liveSearch=cached||{chatId:chat.id,turnId:latest?.id||null,query:latest?.query||'',status:latest?.status||'idle',jobs:latest?.jobs||[],sources:latest?.sources||[]};
-  if(state.view==='chat')render();
+  if(chat && state.view==='chat')render();
 }
 function startLiveSearch(chat,force=false,turnId=null) {
-  const turn=chat?.turns?.find((item)=>item.id===turnId)||latestTurn(chat);
-  if(!chat||!turn)return;
-  if(!force&&turn.resultsCaptured){
-    const saved=liveSearchByTurn.get(turn.id);
-    if(saved)liveSearch=saved;
-    if(state.view==='chat')render();
-    return;
-  }
-  const cached=liveSearchByTurn.get(turn.id);
-  if(!force&&cached?.status==='loading'){liveSearch=cached;if(state.view==='chat')render();return;}
-  const requestId=++liveSearchSequence;
-  liveSearchRequestByTurn.set(turn.id,requestId);
-  turn.status='loading';turn.response='';turn.resultsCaptured=false;turn.jobs=[];turn.totalResults=0;
-  const entry={chatId:chat.id,turnId:turn.id,query:turn.query,status:'loading',jobs:[],sources:[]};
-  liveSearchByTurn.set(turn.id,entry);liveSearch=entry;persist();
+  const turn=chat?.turns?.find(item=>item.id===turnId)||latestTurn(chat);
+  if(!turn||(!force&&turn.resultsCaptured))return;
+  Object.assign(turn,{status:'unavailable',response:'',jobs:[],sources:[],totalResults:0,resultsCaptured:true});
+  persist();
   if(state.activeChatId===chat.id&&state.view==='chat')render();
-  const searchQuery=turn.searchQuery||turn.query;
-  const location=effectiveLocationTerms(searchQuery).join(', ');
-  const skills=state.profile.skills.slice(0,100).map(normalizeSkill);
-  while(encodeURIComponent(JSON.stringify(skills)).length>8000)skills.pop();
-  fetch(`/api/search-jobs?q=${encodeURIComponent(searchQuery)}&location=${encodeURIComponent(location)}&modes=${encodeURIComponent((state.profile.workModes||[]).join(','))}`,{headers:{'X-Hireloom-Skills':encodeURIComponent(JSON.stringify(skills))}})
-    .then(async(response)=>{const body=await response.json();if(!response.ok)throw new Error(body.error||'Live job search failed.');return body;})
-    .then((body)=>{
-      if(liveSearchRequestByTurn.get(turn.id)!==requestId)return;
-      entry.sources=Array.isArray(body.sources)?body.sources:[];
-      const hasSource=entry.sources.some((source)=>source.ok);
-      entry.jobs=hasSource&&Array.isArray(body.jobs)?body.jobs:[];entry.status=hasSource?'ready':'error';
-      turn.sources=entry.sources;turn.status=entry.status;turn.resultsCaptured=true;
-      if(hasSource){
-        turn.totalResults=entry.jobs.length;
-        turn.jobs=entry.jobs.map(snapshotJob);
-        turn.response=turn.totalResults
-          ? `I found ${turn.totalResults} matching ${turn.totalResults===1?'role':'roles'}, ranked by relevance and fit.`
-          : 'I couldn’t find live listings that matched this prompt. Try another title, location, or work mode.';
-      }
-      else{turn.totalResults=0;turn.jobs=[];turn.response='I couldn’t load the company job index for this prompt. You can retry it.';}
-      liveSearchByTurn.set(turn.id,entry);persist();
-      if(state.activeChatId===chat.id){liveSearch=entry;if(state.view==='chat')render();}
-    })
-    .catch(()=>{
-      if(liveSearchRequestByTurn.get(turn.id)!==requestId)return;
-      entry.status='error';entry.jobs=[];entry.sources=[];
-      turn.status='error';turn.resultsCaptured=true;turn.jobs=[];turn.sources=entry.sources;turn.totalResults=0;turn.response='I couldn’t load the company job index for this prompt. You can retry it.';
-      liveSearchByTurn.set(turn.id,entry);persist();
-      if(state.activeChatId===chat.id){liveSearch=entry;if(state.view==='chat')render();}
-    });
 }
 function toast(message,type='') {
   const region=$('#toast-region'), item=document.createElement('div');
@@ -1452,7 +1395,7 @@ document.addEventListener('click',(event)=>{
     case 'show-login':authData.lastEmail=$('#signup-email')?.value||authData.lastEmail;saveAuth();authMode='login';authMessage='';render();break;
     case 'toggle-password':{const input=document.getElementById(id);if(input){input.type=input.type==='password'?'text':'password';action.textContent=input.type==='password'?'Show':'Hide';}break;}
     case 'delete-chat':{const chat=state.chats.find((item)=>item.id===id);if(!chat)break;pendingDeleteChatId=id;openModal(`<button class="modal-close" data-action="close-modal" aria-label="Close">×</button><span class="eyebrow">Your searches</span><h2>Delete this chat?</h2><p class="modal-copy">“${esc(chat.title)}” and its saved search will be removed from this browser.</p><div class="modal-actions"><button class="secondary-button" data-action="close-modal">Cancel</button><button class="danger-button" data-action="confirm-delete-chat">Delete chat</button></div>`);break;}
-    case 'confirm-delete-chat':{const chatId=pendingDeleteChatId;if(!chatId)break;const removingActive=state.activeChatId===chatId,removed=state.chats.find((chat)=>chat.id===chatId);for(const turn of removed?.turns||[]){liveSearchByTurn.delete(turn.id);liveSearchRequestByTurn.delete(turn.id);}state.chats=state.chats.filter((chat)=>chat.id!==chatId);pendingDeleteChatId=null;if(removingActive){if(!state.chats.length)state.chats.push({id:`chat-${crypto.randomUUID()}`,title:'New search',date:'Today',query:'',hasSearch:false,turns:[]});state.activeChatId=state.chats[0].id;state.view='chat';state.selectedJobId=null;liveSearch={chatId:state.activeChatId,turnId:null,query:'',status:'idle',jobs:[],sources:[]};}persist();closeModal();render();if(removingActive&&getChat()?.hasSearch)startChatSearches(getChat());toast('Chat deleted.','success');break;}
+    case 'confirm-delete-chat':{const chatId=pendingDeleteChatId;if(!chatId)break;const removingActive=state.activeChatId===chatId;state.chats=state.chats.filter((chat)=>chat.id!==chatId);pendingDeleteChatId=null;if(removingActive){if(!state.chats.length)state.chats.push({id:`chat-${crypto.randomUUID()}`,title:'New search',date:'Today',query:'',hasSearch:false,turns:[]});state.activeChatId=state.chats[0].id;state.view='chat';state.selectedJobId=null;}persist();closeModal();render();if(removingActive&&getChat()?.hasSearch)startChatSearches(getChat());toast('Chat deleted.','success');break;}
     case 'new-chat':{state.sidebarOpen=false;cancelVoiceSearch(false);const chat={id:`chat-${crypto.randomUUID()}`,title:'New search',date:'Today',query:'',hasSearch:false,turns:[]};state.chats.unshift(chat);state.activeChatId=chat.id;state.view='chat';persist();render();break;}
     case 'toggle-desktop-sidebar':{
       const collapsed=$('.app-shell').classList.toggle('sidebar-collapsed');
@@ -1470,7 +1413,7 @@ document.addEventListener('click',(event)=>{
     case 'cancel-prompt-edit':editingPromptTurnId=null;render();break;
     case 'save-prompt-edit':{const turn=getChat()?.turns?.find((item)=>item.id===action.dataset.turnId),input=action.closest('.conversation-turn')?.querySelector('.prompt-edit-input'),query=String(input?.value||'').trim();if(!turn||!query||query===turn.query.trim())break;editingPromptTurnId=null;editPromptInPlace(getChat(),turn,query);toast('Prompt updated and results refreshed.','success');break;}
     case 'copy-prompt':{const turn=getChat()?.turns?.find((item)=>item.id===action.dataset.turnId);if(turn)copyPromptText(turn.query).then(()=>toast('Prompt copied.','success')).catch(()=>toast('Could not copy the prompt.','error'));break;}
-    case 'rerun-prompt':{const chat=getChat(),turnId=action.dataset.turnId;if(chat?.turns?.some((item)=>item.id===turnId)){startLiveSearch(chat,true,turnId);toast('Prompt search refreshed.','success');}break;}
+    case 'rerun-prompt':toast('Job search is unavailable. Your previous results are unchanged.');break;
     case 'edit-search':showSearchEdit();break;
     case 'clear-search':runSearch('Data jobs');break;
     case 'voice-search':if(voiceState.status==='listening')stopVoiceSearch();else startVoiceSearch();break;

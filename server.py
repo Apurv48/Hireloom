@@ -3,17 +3,14 @@
 from __future__ import annotations
 
 import io
-import gzip
 import json
 import os
 import re
 import sys
-import tempfile
 import textwrap
 import threading
 import time
 import unicodedata
-import zlib
 from datetime import datetime, timezone
 from functools import lru_cache
 from xml.sax.saxutils import escape
@@ -25,23 +22,12 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from uuid import UUID
 from urllib.error import HTTPError
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 
 ROOT = Path(__file__).resolve().parent
 STATIC_DIR = ROOT / "public"
-JOB_INDEX_PATH = ROOT / "data" / "jobs.json.gz"
-JOB_INDEX_MANIFEST_PATH = ROOT / "data" / "job_index.json"
-JOB_INDEX_REMOTE_URL = os.environ.get(
-    "HIRELOOM_JOB_INDEX_URL",
-    "https://github.com/Apurv48/Hireloom/releases/download/job-index/jobs.json.gz",
-)
-JOB_INDEX_REMOTE_CACHE_SECONDS = 4 * 60 * 60
-JOB_INDEX_MAX_BYTES = 48 * 1024 * 1024
-JOB_INDEX_DOWNLOAD_PATH = Path(tempfile.gettempdir()) / "hireloom-jobs.json.gz"
-JOB_INDEX_DOWNLOAD_LOCK = threading.Lock()
-JOB_INDEX_LAST_CHECK = float("-inf")
 HOST = os.environ.get("HOST", "127.0.0.1")
 PORT = int(os.environ.get("PORT", "8765"))
 # One CV per account is stored in Supabase Storage (free tier: 1 GB), so keep uploads small.
@@ -53,7 +39,6 @@ CV_RATE_LIMIT = 12
 CV_RATE_WINDOW_SECONDS = 60
 CV_RATE_LOCK = threading.Lock()
 CV_RATE_BUCKETS: dict[str, list[float]] = {}
-SEARCH_RATE_LIMIT = 30
 
 SKILLS = [
     "Python", "SQL", "JavaScript", "TypeScript", "React", "Node.js", "REST APIs",
@@ -74,7 +59,6 @@ SKILLS = [
     "Leadership", "Negotiation", "Problem solving", "Team management",
 ]
 
-FEED_USER_AGENT = "HireloomMVP/1.0 (local personal job search)"
 
 
 class JobDescriptionText(HTMLParser):
@@ -219,22 +203,6 @@ def safe_https_url(value: object) -> str:
         return url if parsed.scheme == "https" and parsed.hostname and not parsed.username and not parsed.password else ""
     except ValueError:
         return ""
-
-
-def fetch_json_value(url: str) -> object:
-    request = Request(url, headers={"Accept": "application/json", "User-Agent": FEED_USER_AGENT})
-    with urlopen(request, timeout=12) as response:
-        payload = json.loads(response.read().decode("utf-8"))
-    if not isinstance(payload, (dict, list)):
-        raise ValueError("The job feed returned an unexpected response.")
-    return payload
-
-
-def fetch_json(url: str) -> dict[str, object]:
-    payload = fetch_json_value(url)
-    if not isinstance(payload, dict):
-        raise ValueError("The job feed returned an unexpected response.")
-    return payload
 
 
 def posted_label(value: object) -> tuple[str, str]:
@@ -393,88 +361,6 @@ def normalize_public_job(source: dict[str, object], record: dict[str, object]) -
         "highlights": [], "reason": "Review the requirements and work location on the company career page.",
         "isLive": True,
     }
-
-
-@lru_cache(maxsize=4)
-def _load_job_index(path: str, mtime_ns: int) -> dict[str, object]:
-    del mtime_ns
-    with gzip.open(path, "rt", encoding="utf-8") as handle:
-        payload = json.load(handle)
-    if not isinstance(payload, dict) or not isinstance(payload.get("jobs"), list):
-        raise ValueError("The company job index is invalid.")
-    return payload
-
-
-@lru_cache(maxsize=2)
-def _load_release_job_index(path: str, mtime_ns: int) -> dict[str, object]:
-    payload = _load_job_index(path, mtime_ns)
-    jobs = payload["jobs"]
-    if not jobs or payload.get("job_count") != len(jobs):
-        raise ValueError("The release job index is incomplete.")
-    return payload
-
-
-@lru_cache(maxsize=2)
-def _load_bundled_job_index(mtime_ns: int) -> dict[str, object]:
-    del mtime_ns
-    payload = json.loads(JOB_INDEX_MANIFEST_PATH.read_text(encoding="utf-8"))
-    files = payload.get("files") if isinstance(payload, dict) else None
-    if not isinstance(files, list) or not files:
-        raise ValueError("The bundled company job index is invalid.")
-    jobs = []
-    for filename in files:
-        path = ROOT / "data" / Path(str(filename)).name
-        shard = _load_job_index(str(path), path.stat().st_mtime_ns)
-        jobs.extend(shard["jobs"])
-    payload["jobs"] = jobs
-    if len(jobs) != int(payload.get("job_count", -1)):
-        raise ValueError("The bundled company job index is incomplete.")
-    return payload
-
-
-def _refresh_remote_job_index() -> Path | None:
-    global JOB_INDEX_LAST_CHECK
-    if not JOB_INDEX_REMOTE_URL:
-        return None
-    cached = JOB_INDEX_DOWNLOAD_PATH if JOB_INDEX_DOWNLOAD_PATH.exists() else None
-    interval = JOB_INDEX_REMOTE_CACHE_SECONDS if cached else 60
-    if time.monotonic() - JOB_INDEX_LAST_CHECK >= interval and JOB_INDEX_DOWNLOAD_LOCK.acquire(blocking=False):
-        JOB_INDEX_LAST_CHECK = time.monotonic()
-        threading.Thread(target=_download_remote_index, daemon=True).start()
-    return cached
-
-
-def _download_remote_index() -> None:
-    try:
-        request = Request(JOB_INDEX_REMOTE_URL, headers={"User-Agent": FEED_USER_AGENT})
-        with urlopen(request, timeout=2) as response:
-            payload = response.read(JOB_INDEX_MAX_BYTES + 1)
-        if len(payload) > JOB_INDEX_MAX_BYTES:
-            return
-        with tempfile.NamedTemporaryFile(dir=JOB_INDEX_DOWNLOAD_PATH.parent, delete=False) as output:
-            temporary = Path(output.name)
-            output.write(payload)
-        try:
-            _load_release_job_index(str(temporary), temporary.stat().st_mtime_ns)
-            temporary.replace(JOB_INDEX_DOWNLOAD_PATH)
-        finally:
-            temporary.unlink(missing_ok=True)
-    except (OSError, ValueError, EOFError, zlib.error):
-        pass
-    finally:
-        JOB_INDEX_DOWNLOAD_LOCK.release()
-
-
-def load_job_index() -> dict[str, object]:
-    if JOB_INDEX_PATH.exists():
-        return _load_job_index(str(JOB_INDEX_PATH), JOB_INDEX_PATH.stat().st_mtime_ns)
-    remote = _refresh_remote_job_index()
-    if remote:
-        try:
-            return _load_release_job_index(str(remote), remote.stat().st_mtime_ns)
-        except (OSError, ValueError, EOFError, zlib.error):
-            pass
-    return _load_bundled_job_index(JOB_INDEX_MANIFEST_PATH.stat().st_mtime_ns)
 
 
 def job_search_tokens(query: str) -> list[str]:
@@ -775,36 +661,6 @@ def filter_live_jobs(jobs: list[dict[str, object]], query: str, location_hint: s
                        experience_fit, fit if preferred_skills else 0, in_india, freshness, job))
     ranked.sort(key=lambda item: item[:-1], reverse=True)
     return [job for *_, job in ranked[:60]]
-
-
-def search_live_jobs(query: str, location_hint: str = "", work_modes: list[str] | None = None, profile_skills: tuple[str, ...] = ()) -> dict[str, object]:
-    index = load_job_index()
-    generated = str(index.get("generated_at", ""))
-    result = _search_live_jobs_cached(query, location_hint, tuple(work_modes or ()), generated, profile_skills)
-    # Posted labels ("Today", "3 days ago") are relative to now, so they are recomputed on every
-    # response rather than stored in the cached result, which can live for hours.
-    jobs = [{**job, "posted": posted_label(job.get("published"))[0]} for job in result["jobs"]]
-    return {**result, "jobs": jobs}
-
-
-@lru_cache(maxsize=256)
-def _search_live_jobs_cached(query: str, location_hint: str, work_modes: tuple[str, ...], generated: str, profile_skills: tuple[str, ...]) -> dict[str, object]:
-    del generated
-    index = load_job_index()
-    jobs = [job for job in index["jobs"] if isinstance(job, dict)]
-    source_count = int(index.get("source_count", 0))
-    successful = int(index.get("successful_sources", source_count))
-    failed = index.get("failed_sources") or []
-    source = {
-        "name": f"{source_count} company career pages",
-        "ok": bool(jobs),
-        "count": len(jobs),
-        "cached": True,
-        "updated": str(index.get("generated_at", "")),
-        "error": f"{len(failed)} sources were unavailable during the last refresh." if failed else "",
-        "successful": successful,
-    }
-    return {"jobs": filter_live_jobs(jobs, query, location_hint, list(work_modes), profile_skills), "sources": [source]}
 
 
 def extract_document(filename: str, payload: bytes) -> tuple[str, int | None]:
@@ -1224,23 +1080,7 @@ class Handler(SimpleHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlsplit(self.path)
         if parsed.path == "/api/search-jobs":
-            if not self.allow_request("search", SEARCH_RATE_LIMIT, 60):
-                self.send_json(429, {"error": "Too many searches. Wait a minute and try again."})
-                return
-            query = parse_qs(parsed.query).get("q", [""])[0][:240]
-            location_hint = parse_qs(parsed.query).get("location", [""])[0][:180]
-            work_modes = [item.strip() for item in parse_qs(parsed.query).get("modes", [""])[0][:60].split(",") if item.strip()]
-            try:
-                from urllib.parse import unquote
-                values = json.loads(unquote(self.headers.get("X-Hireloom-Skills", "%5B%5D")[:8192]))
-                if not isinstance(values, list):
-                    raise ValueError("Expected a list of skills")
-                skills = tuple(sorted({value.strip().lower() for value in values[:100] if isinstance(value, str)}))
-                self.send_json(200, search_live_jobs(query, location_hint, work_modes, skills))
-            except ValueError:
-                self.send_json(400, {"error": "Invalid search preferences."})
-            except Exception:
-                self.send_json(502, {"error": "Company career pages could not be searched right now."})
+            self.send_json(410, {"error": "Job search is unavailable. No listing source is connected."})
             return
         super().do_GET()
 

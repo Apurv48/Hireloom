@@ -1,6 +1,6 @@
 # Hireloom MVP
 
-A candidate can search employer career boards, tailor a CV, and track applications. The prototype runs locally and on Vercel, with Supabase accounts on the hosted site.
+A candidate can review saved roles, tailor a CV, and track applications. The prototype runs locally and on Vercel, with Supabase accounts on the hosted site.
 
 **Live app:** [https://hireloom-nine.vercel.app](https://hireloom-nine.vercel.app/)
 
@@ -21,7 +21,7 @@ The repository is set up for Vercel (`vercel.json`). Static files live in `publi
 2. Keep the framework preset on **Other**. Vercel installs `requirements.txt`. Existing buckets can use validated uploads immediately through the server endpoint with the signed-in user's token. To enforce server-only uploads at the bucket, set `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` as server-only environment variables, redeploy, then run the updated `supabase/schema.sql`. The SQL removes direct browser insert/update permissions.
 3. Deploy. Every push to `main` redeploys automatically. This project's deployment is at [https://hireloom-nine.vercel.app](https://hireloom-nine.vercel.app).
 
-Searches read the bundled index. An optional remote override refreshes in the background. CV uploads are limited to 1 MB and 30 pages.
+CV uploads are limited to 1 MB and 30 pages.
 
 In local demo mode Hireloom keeps the demo account, profile, chats and tracker in each user's browser; it has no server-side account database or password recovery, and a CV sent to the server is parsed in memory and not retained. In Supabase mode accounts, workspaces and each user's latest CV are stored in your Supabase project (see below). Either way, do not upload confidential applicant data or use this MVP for real hiring until it has production authentication, security and privacy reviews.
 
@@ -54,21 +54,15 @@ Troubleshooting reset emails: if the app says a code is on its way but nothing a
 
 Known gaps: no email-change flow, no "change password" form for users who are already logged in, and the Supabase free plan pauses projects after a week without activity and has no automatic backups.
 
-## Company career search
+## Job search
 
-Hireloom searches an index of public postings from 301 sources. The registry in `data/company_boards.json` contains 300 public company boards on Greenhouse, Ashby and Lever, plus Mozilla’s careers website. No job-search API key is used. When a user chooses **Track and apply**, Hireloom opens the employer’s posting.
-
-To add an HTML source, register it with provider `career-html`, a unique `slug`, a `company` name, an HTTPS `careers_url`, and a `job_path` regular expression matching same-origin detail paths. The crawler reads links from the configured page and extracts JSON-LD `JobPosting` data from the HTML. Mozilla uses an adapter for its server-rendered detail pages. The crawler checks robots.txt, spaces out requests, and visits up to 60 detail pages per source. Test one source without changing the index with `python scripts/refresh_job_index.py --crawl-source mozilla`.
-
-The `Refresh company jobs` workflow publishes the daily index as a GitHub release asset without committing generated shards. Searches use the bundled snapshot while the release downloads in the background, then use the cached release. Set `HIRELOOM_JOB_INDEX_URL` to override the default release URL or set it to an empty string to disable downloads. A locally generated `data/jobs.json.gz` takes precedence. Run `python scripts/refresh_job_index.py --release-only` to rebuild that file without touching the fallback shards. If fewer than 270 sources respond successfully, the workflow fails before publishing.
-
-An explicit location in chat takes precedence over profile locations. A profile without locations gets the default markets, including India. Listings include the employer's posting date and work mode when supplied. Hireloom uses work-mode preferences and confirmed skill tags when ranking candidates before the 60-result cap. Flexible and unlisted modes remain eligible. The employer controls vacancy availability.
+No listing source is connected. Hireloom no longer crawls employer sites, builds or downloads a listings index, or stores new search results. The old search endpoint returns HTTP 410 for older clients. Chat prompts remain part of the workspace. Existing chat history, saved jobs and tracked applications are preserved.
 
 ## How Hireloom scores a CV against a job description
 
 Open **View Job → ATS match against this JD → How this score was calculated** to see the inputs, earned points, available points and final calculation. Each job card uses the same scorer. The CV input is the candidate’s current confirmed profile, including approved data from a parsed CV and later edits. A separate **Profile completeness** indicator measures whether basic profile fields have been filled in.
 
-The indexer reads Greenhouse posting HTML, Ashby job descriptions, Lever descriptions and qualification lists, and supported career-page HTML or JSON-LD. It extracts criteria before shortening the display preview. The employer link and grouped excerpts are available on View Job. Hireloom retains up to eight short excerpts per group for display and scans the full available sections for recognized scoring criteria. Source coverage depends on the information the employer publishes and the English phrases and skill vocabulary recognized by the indexer.
+Previously saved jobs may include grouped excerpts and scoring criteria. Coverage varies by listing. Check the employer link for current details.
 
 | CV evidence check | Available points | Calculation |
 | --- | ---: | --- |
@@ -87,12 +81,10 @@ Review alternative qualifications, education equivalencies, unsupported credenti
 
 ## Included flows
 
-- Search employer listings by role, skills, location and work mode. Open **Saved** to revisit bookmarked roles, including after deleting the original chat.
+- Open **Saved** to revisit bookmarked roles, including after deleting the original chat.
 - Keep prompts and matching responses as ordered turns in the same chat; start a separate chat only with “New search.” Editing a prompt refreshes that turn and later follow-ups whose resolved searches change instead of adding a new prompt; “Refine with a new prompt” is the way to add a follow-up turn.
 - A short follow-up such as “only remote ones” or “in Pune” updates the mode or location of the previous search. The chat shows the resulting query. Rerunning a turn uses that turn’s saved query.
-- Resolve location from an explicit city/country in the chat first; otherwise match the profile's interested locations and current location. Remote listings are checked against their stated country eligibility.
 - Search by voice with selectable English, German, Hindi, or English-Hindi recognition; review and edit the transcript before submitting a search.
-- Filter the downloaded listings by work mode, location, skills, and profile preferences without sending the CV or profile to job sites.
 - Create an account and log in on any device (Supabase mode), or a local demo account whose password hash stays in this browser (default when Supabase is not configured).
 - Edit a candidate profile and preferences; add and remove skills.
 - Choose a PDF CV (up to 1 MB; DOCX and other formats are not accepted). Hireloom first asks whether you want it to read the CV: if you say no, nothing is parsed, sent or stored and you fill in your profile by hand. If you say yes, the PDF is parsed (text-based PDFs only) and you review every profile field against the CV, including contact details, career history, education, skills, achievements, certifications, languages and any explicitly stated preferences, then choose what to update. Missing CV values stay unchanged.
@@ -105,17 +97,13 @@ Review alternative qualifications, education equivalencies, unsupported credenti
 
 ## Demo boundaries
 
-The hosted job index is refreshed daily. A company can change its board URL, remove a role between refreshes or temporarily reject a refresh request. Hireloom records unavailable sources in the index metadata, and the employer’s page remains the final source of truth. A successful search can contain zero matches.
-
 Voice transcription uses the browser's speech-recognition service when available. The selected language affects recognition, while common German, Hindi, and Hinglish job-search terms are normalized locally. The browser or its speech provider may process audio; Hireloom does not save voice recordings. Search starts only after the user reviews the transcript and presses Search. Type search remains available in browsers without speech recognition.
 
 Local demo credentials use a salted PBKDF2 hash in browser storage. Match scores and CV parsing use rules. Text extraction requires a PDF with selectable text. The candidate completes the application on the employer’s site and confirms submission in Tracker. Supabase accounts sync the tracker across devices. Local demo accounts keep it in their browser.
-
-Employer board references: [Greenhouse Job Board API](https://developers.greenhouse.io/job-board.html), [Lever Postings API](https://github.com/lever/postings-api), and [Ashby Job Postings API](https://developers.ashbyhq.com/docs/public-job-posting-api). The initial fixed registry was selected from SignalFeed’s public [ATS company directory](https://signalfeed.github.io/jobs/companies-using-greenhouse-lever-ashby/) and is stored in this repository so runtime behavior never depends on that directory.
 
 No package manager or frontend build step is required.
 
 ## Regression checks
 
-Run `python -m unittest discover -s tests -v` for employer search and PDF checks. Run `node --test tests/*.test.cjs` for workspace recovery, scoring and conversational search. To exercise the UI locally, install Python Playwright and its Chromium browser, then run `python tests/browser_smoke.py`. The browser check uses fixture listings and disposable local accounts.
+Run `python -m unittest discover -s tests -v` for matching logic and PDF checks. Run `node --test tests/*.test.cjs` for workspace recovery, scoring and conversational search. To exercise the UI locally, install Python Playwright and its Chromium browser, then run `python tests/browser_smoke.py`. The browser check uses fixture listings and disposable local accounts.
 
