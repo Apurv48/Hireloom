@@ -448,12 +448,54 @@ function renderVoicePanel() {
   return `<div class="voice-panel ${listening?'listening':voiceState.status==='error'?'error':'review'}" id="voice-panel" role="status" aria-live="polite"><div class="voice-panel-heading"><span class="voice-indicator ${listening?'active':''}"></span><strong>${listening?'Listening':voiceState.status==='review'?'Review your transcript':'Voice search'}</strong></div><p class="voice-panel-copy" id="voice-message">${esc(copy)}</p><p class="voice-transcript" id="voice-transcript">${esc(content)}</p><div class="voice-panel-actions">${listening?'<button class="secondary-button" type="button" data-action="voice-stop">Stop listening</button>':voiceState.status==='error'?'<button class="secondary-button" type="button" data-action="voice-retry">Try again</button>':''}<button class="text-button" type="button" data-action="voice-cancel">${listening?'Cancel':'Dismiss'}</button></div></div>`;
 }
 
+function directSearchTerms(query) {
+  const locationQuery=query.replace(/\b(?:freshers?|entry[- ]level|no (?:prior )?experience|fresh graduates?|\d+\+?\s*(?:years?|yrs?))\b/gi, ' ');
+  const location=effectiveLocationTerms(locationQuery)[0]||'';
+  const text=query.toLowerCase().replace(/\bml\b/g,'machine learning');
+  const roles=[...roleOptions,'Python Developer','Java Developer','Backend Developer','Frontend Developer','Full Stack Developer','Web Developer','Business Development Executive','Sales Executive','HR Manager','UX Designer','UI Designer'];
+  const tokens=' '+normalizedLocation(text)+' ';
+  const known=roles.sort((a,b)=>b.length-a.length).find(role=>tokens.includes(' '+normalizedLocation(role)+' '));
+  let words=text.split(/[,;!?]|\b(?:in|near|around|based in|with|having|requiring|paying)\b/)[0]
+    .replace(/\b(?:please|find|me|i|want|need|am|looking|search|show|get|give|for|as|an?|the|any|only|jobs?|positions?|roles?|openings?|vacancies|opportunities|remote|hybrid|on-?site|full[- ]time|part[- ]time|freshers?|entry[- ]level|junior|senior|experience|years?|yrs?|and|or|at|my|current|location)\b/g,' ')
+    .replace(/\b\d+[-+\d]*/g,' ').replace(/\s+/g,' ').trim();
+  if(location)words=words.split(' ').filter(w=>!location.toLowerCase().split(' ').includes(w)).join(' ');
+  const role=known||new Map([['python','Python Developer'],['java','Java Developer'],['machine learning','Machine Learning Engineer']]).get(words)||words;
+  return {role:String(role).slice(0,70),location:location.slice(0,50),fresher:/\b(?:freshers?|entry[- ]level|no (?:prior )?experience|fresh graduates?)\b/i.test(query)};
+}
+
+function directSearchLinks({role,location,fresher}) {
+  const slug=value=>normalizedLocation(value).replace(/ /g,'-');
+  const title=slug(role.replace(/c\+\+/gi,'cpp').replace(/c#/gi,'c-sharp'));
+  const city=slug(location.split(',')[0]).replace(/^bengaluru$/,'bangalore').replace(/^gurugram$/,'gurgaon');
+  const path=(title?title+'-':'')+'jobs'+(city?'-in-'+city:'');
+  const naukri=title||city?'https://www.naukri.com/'+path:'https://www.naukri.com/';
+  const wellfound='https://wellfound.com/'+(title?(city?'role/l/'+title+'/'+city:'role/'+title):city?'location/'+city:'jobs');
+  const instahyre='https://www.instahyre.com/search-jobs/?skills='+encodeURIComponent(role.trim())+'&location='+encodeURIComponent(city.replace(/-/g,' '));
+  const weekdayCity=['bangalore','hyderabad','pune','delhi','delhi-ncr','mumbai','chennai','noida','gurgaon','karnataka','india','remote'].includes(city)?city:'';
+  const weekday='https://www.weekday.works/jobs'+(title||weekdayCity?'/'+(title?title+'-':'')+(fresher&&title?'fresher-':'')+'jobs'+(weekdayCity?'-in-'+weekdayCity:''):'');
+  return [['Naukri',naukri],['Wellfound',wellfound],['Instahyre',instahyre],['Weekday',weekday,city&&!weekdayCity?'Role only':'']]
+    .map(([name,url,note])=>`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${name}${note?' · '+note:''} <span aria-hidden="true">↗</span></a>`).join('');
+}
+
+function renderDirectSearch(query) {
+  const terms=directSearchTerms(query);
+  return `<div class="direct-search" data-fresher="${terms.fresher}">
+    <div class="direct-fields">
+      <label>Role or keyword<input class="direct-role" maxlength="70" value="${esc(terms.role)}" placeholder="All roles"></label>
+      <label>Location<input class="direct-location" maxlength="50" value="${esc(terms.location)}" placeholder="All locations"></label>
+    </div>
+    <div class="direct-links">${directSearchLinks(terms)}</div>
+    <small>Opens in a new tab. Confirm location, experience and work mode on each site. Some searches require sign-in.</small>
+  </div>`;
+}
+
 function renderConversationTurn(turn,index,count) {
   const results=turn.jobs||[];
   const editing=editingPromptTurnId===turn.id;
-  const response=turn.status==='ready'&&turn.response?turn.response:'Job search is unavailable. You can still review saved jobs and track applications.';
+  const response=turn.status==='ready'&&turn.response?turn.response:'Check the role and location, then choose a site to see openings.';
   return `<section class="conversation-turn" data-turn-id="${esc(turn.id)}"><div class="message-row user">${editing?`<div class="user-prompt-edit"><textarea class="prompt-edit-input" data-original="${esc(turn.query)}" aria-label="Edit prompt">${esc(turn.query)}</textarea><div class="prompt-edit-actions"><button class="secondary-button" type="button" data-action="cancel-prompt-edit">Cancel</button><button class="primary-button" type="button" data-action="save-prompt-edit" data-turn-id="${esc(turn.id)}" disabled>Save</button></div></div>`:`<div class="user-prompt-content"><div class="message-bubble">${esc(turn.query)}</div><div class="prompt-actions"><button class="prompt-icon-button" type="button" data-action="copy-prompt" data-turn-id="${esc(turn.id)}" aria-label="Copy prompt" title="Copy prompt">⧉</button><button class="prompt-icon-button" type="button" data-action="edit-prompt" data-turn-id="${esc(turn.id)}" aria-label="Edit prompt" title="Edit prompt">✎</button><button class="prompt-icon-button" type="button" data-action="rerun-prompt" data-turn-id="${esc(turn.id)}" aria-label="Rerun prompt" title="Rerun prompt">↻</button></div></div>`}</div><div class="message-row assistant"><div class="assistant-response"><span class="assistant-name">Hireloom</span><div class="message-bubble assistant-bubble">${esc(response)}</div></div></div>
     ${turn.searchQuery&&turn.searchQuery!==turn.query?`<p class="upload-note">Search prompt: ${esc(turn.searchQuery)}</p>`:''}
+    ${renderDirectSearch(turn.searchQuery||turn.query)}
     ${results.length?`<p class="upload-note">Previous results · Check availability with the employer.</p><div class="result-list">${results.map(job=>renderJobCard(job)).join('')}</div>`:''}
   </section>`;
 }
@@ -466,9 +508,9 @@ function renderChat() {
   if(placeFilter)filters.push(placeFilter.replace(/\b\w/g,(letter)=>letter.toUpperCase()));
   if(/english/i.test(query))filters.push('English');
   return `<div class="chat-layout"><section class="chat-main">
-    <div class="chat-heading"><span class="eyebrow">A calmer way to find your next role</span><h1>Good work starts with a good fit.</h1><p>Job search is unavailable. Saved jobs and applications are still accessible.</p></div>
+    <div class="chat-heading"><span class="eyebrow">A calmer way to find your next role</span><h1>Good work starts with a good fit.</h1><p>Search Naukri, Wellfound, Instahyre and Weekday from one prompt.</p></div>
     <div class="conversation">
-      ${hasSearch?turns.map((turn,index)=>renderConversationTurn(turn,index,turns.length)).join(''):`<div class="assistant-intro"><div class="empty-icon">✳</div><h2>Plan your next search</h2><p>Save a prompt in this chat for later.</p><div class="suggestion-list"><button class="suggestion-chip" data-query="Remote Python jobs in India, English, 2+ years experience">Remote Python jobs in India</button><button class="suggestion-chip" data-query="Data analyst, hybrid, London">Data analyst, hybrid, London</button><button class="suggestion-chip" data-query="Junior ML roles in Singapore">Junior ML roles in Singapore</button></div><span class="assistant-caption">No job source is connected.</span></div>`}
+      ${hasSearch?turns.map((turn,index)=>renderConversationTurn(turn,index,turns.length)).join(''):`<div class="assistant-intro"><div class="empty-icon">✳</div><h2>What job should we look for?</h2><p>Type or speak a role and location, or try an example.</p><div class="suggestion-list"><button class="suggestion-chip" data-query="Remote Python jobs in India, English, 2+ years experience">Remote Python jobs in India</button><button class="suggestion-chip" data-query="Data analyst, hybrid, London">Data analyst, hybrid, London</button><button class="suggestion-chip" data-query="Junior ML roles in Singapore">Junior ML roles in Singapore</button></div><span class="assistant-caption">Choose a site to open its search results.</span></div>`}
     </div>
     <div class="composer-wrap"><div class="filters-row">${(filters.length?filters:['Work mode','Location','Language']).map((filter)=>`<button class="filter-pill" data-action="filter-chip" data-filter="${esc(filter)}">${esc(filter)}${filter==='Work mode'||filter==='Location'||filter==='Language'?' ▾':''}</button>`).join('')}<button class="filter-pill" data-action="more-filters">＋ More filters</button><label class="voice-language-control"><span>Voice</span><select id="voice-language" aria-label="Voice search language">${voiceLanguageOptions.map(([value,label])=>`<option value="${value}" ${voiceLanguage===value?'selected':''}>${esc(label)}</option>`).join('')}</select></label></div>
       ${renderVoicePanel()}
@@ -616,7 +658,7 @@ function renderSettings() {
   if (state.settingsTab==='notifications') body='<h3>Notifications</h3><p>New-match alerts and application reminders are unavailable in this version.</p>';
   if (state.settingsTab==='privacy') body=`<h3>Privacy</h3><div class="setting-row"><div class="setting-row-copy"><strong>Export my data</strong><small>Download your profile, saved roles and tracker as JSON.</small></div><button class="secondary-button" data-action="export-data">Export data</button></div><div class="setting-row"><div class="setting-row-copy"><strong>${cloud.enabled?'Delete my account':'Delete local demo data'}</strong><small>${cloud.enabled?'Permanently remove your login, profile, chats, tracker and stored CV.':'Remove saved profile, chats, CV filename and applications from this browser.'}</small></div><button class="danger-button" data-action="delete-data">${cloud.enabled?'Delete account':'Delete data'}</button></div><div class="setting-row"><div class="setting-row-copy"><strong>CV handling</strong><small>${cloud.enabled?'Your latest CV (PDF only, up to 1 MB) is parsed in memory, then stored privately in your account. Uploading a new CV replaces it.':'Uploaded CVs are sent to the Hireloom server, parsed in memory and not retained by the app.'}</small></div><span class="tag green">${cloud.enabled?'Private storage':'In-memory processing'}</span></div>`;
   if (state.settingsTab==='language') body=`<h3>Language</h3><div class="setting-row"><div class="setting-row-copy"><strong>Interface language</strong><small>Choose the language used in Hireloom.</small></div><select class="settings-select" disabled><option>English</option></select></div>`;
-  if (state.settingsTab==='help') body=`<h3>Help and terms</h3><div class="setting-row"><div class="setting-row-copy"><strong>About this MVP</strong><small>Job search is unavailable. You can review saved jobs and track applications.</small></div><span class="tag">Demo</span></div><div class="setting-row"><div class="setting-row-copy"><strong>Human review</strong><small>You review your profile, CV edits and application status. Authorization and salary answers are never generated.</small></div></div>`;
+  if (state.settingsTab==='help') body=`<h3>Help and terms</h3><div class="setting-row"><div class="setting-row-copy"><strong>About this MVP</strong><small>Search links open external sites. Hireloom does not download or store their listings.</small></div><span class="tag">Demo</span></div><div class="setting-row"><div class="setting-row-copy"><strong>Human review</strong><small>You review your profile, CV edits and application status. Authorization and salary answers are never generated.</small></div></div>`;
   return `<div class="page-head"><div class="page-head-copy"><span class="eyebrow">Account controls</span><h1>Settings</h1><p class="subhead">Manage your profile, privacy and account.</p></div></div><div class="settings-layout"><nav class="card settings-nav">${tabs.map(([id,label])=>`<button class="${state.settingsTab===id?'active':''}" data-settings-tab="${id}">${label}</button>`).join('')}</nav><section class="card settings-content">${body}</section></div>`;
 }
 
@@ -674,6 +716,13 @@ function attachViewEvents() {
   if(languageSelect) languageSelect.addEventListener('change',()=>{voiceLanguage=languageSelect.value;try{localStorage.setItem(VOICE_LANGUAGE_KEY,voiceLanguage);}catch{};});
   const searchInput=$('#search-query');
   if(searchInput) searchInput.addEventListener('input',()=>{if(voiceState.status==='review'){voiceState.queryDraft=searchInput.value;const transcript=$('#voice-transcript');if(transcript)transcript.textContent=voiceState.transcript||searchInput.value;}});
+  document.querySelectorAll('.direct-search').forEach(panel=>panel.addEventListener('input',()=>{
+    panel.querySelector('.direct-links').innerHTML=directSearchLinks({
+      role:panel.querySelector('.direct-role').value,
+      location:panel.querySelector('.direct-location').value,
+      fresher:panel.dataset.fresher==='true'
+    });
+  }));
   const promptEdit=$('.prompt-edit-input');
   if(promptEdit) promptEdit.addEventListener('input',()=>{const save=promptEdit.closest('.user-prompt-edit')?.querySelector('[data-action="save-prompt-edit"]');if(save)save.disabled=!promptEdit.value.trim()||promptEdit.value.trim()===promptEdit.dataset.original.trim();});
   const profileForm=$('#profile-form');
@@ -1181,7 +1230,7 @@ function startChatSearches(chat) {
 function startLiveSearch(chat,force=false,turnId=null) {
   const turn=chat?.turns?.find(item=>item.id===turnId)||latestTurn(chat);
   if(!turn||(!force&&turn.resultsCaptured))return;
-  Object.assign(turn,{status:'unavailable',response:'',jobs:[],sources:[],totalResults:0,resultsCaptured:true});
+  Object.assign(turn,{status:'external',response:'',jobs:[],sources:[],totalResults:0,resultsCaptured:true});
   persist();
   if(state.activeChatId===chat.id&&state.view==='chat')render();
 }
@@ -1413,7 +1462,12 @@ document.addEventListener('click',(event)=>{
     case 'cancel-prompt-edit':editingPromptTurnId=null;render();break;
     case 'save-prompt-edit':{const turn=getChat()?.turns?.find((item)=>item.id===action.dataset.turnId),input=action.closest('.conversation-turn')?.querySelector('.prompt-edit-input'),query=String(input?.value||'').trim();if(!turn||!query||query===turn.query.trim())break;editingPromptTurnId=null;editPromptInPlace(getChat(),turn,query);toast('Prompt updated and results refreshed.','success');break;}
     case 'copy-prompt':{const turn=getChat()?.turns?.find((item)=>item.id===action.dataset.turnId);if(turn)copyPromptText(turn.query).then(()=>toast('Prompt copied.','success')).catch(()=>toast('Could not copy the prompt.','error'));break;}
-    case 'rerun-prompt':toast('Job search is unavailable. Your previous results are unchanged.');break;
+    case 'rerun-prompt':{
+      const turn=getChat()?.turns?.find(item=>item.id===action.dataset.turnId);
+      const panel=action.closest('.conversation-turn')?.querySelector('.direct-search');
+      if(turn&&panel){panel.outerHTML=renderDirectSearch(turn.searchQuery||turn.query);toast('Search links refreshed.','success');}
+      break;
+    }
     case 'edit-search':showSearchEdit();break;
     case 'clear-search':runSearch('Data jobs');break;
     case 'voice-search':if(voiceState.status==='listening')stopVoiceSearch();else startVoiceSearch();break;

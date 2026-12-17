@@ -549,3 +549,13 @@ h3 { margin-bottom: 6px; font-size: 15px; }
 @media (760px < width <= 1000px) { .app-shell { --rail-width: 220px; } }
 @media (max-width: 760px) { .drawer-close { position: absolute; top: 25px; right: 16px; display: grid; place-items: center; color: #d5d5df; } }
 .app-shell.logged-out .sidebar-toggle { display: none; }
+
+.direct-search { max-width: 680px; margin: 14px 0 22px; padding: 16px; border: 1px solid var(--line-strong); border-radius: 16px; background: var(--paper); }
+.direct-fields, .direct-links { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
+.direct-fields label { color: var(--ink); font-size: 13px; font-weight: 600; min-width: 0; }
+.direct-fields input { box-sizing: border-box; width: 100%; margin-top: 6px; padding: 10px; border: 1px solid var(--line-strong); border-radius: 9px; font: inherit; font-weight: 400; color: var(--ink); }
+.direct-links { margin: 14px 0 10px; }
+.direct-links a { display: flex; align-items: center; justify-content: space-between; background: var(--lavender); color: var(--navy); border-radius: 10px; padding: 12px; font-weight: 600; font-size: 14px; text-decoration: none; }
+.direct-links a:hover, .direct-links a:focus-visible { background: var(--lavender-strong); }
+.direct-search small { color: var(--muted); line-height: 1.5; }
+@media (max-width: 520px) { .direct-fields { grid-template-columns: 1fr; } .direct-search { padding: 10px; } }

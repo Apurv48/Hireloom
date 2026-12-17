@@ -93,3 +93,25 @@ test('voice matches whole words, posting age uses publication time, and CV evide
     tailorContent({title:'Accountant',skills:[]}).experienceIndex`), 1);
   assert.equal(run("atsScoreForProfile({skills:['Excel',{},null]})"),67);
 });
+
+test('direct searches use the resolved role and location, with no profile data in the links', () => {
+  const run=browserLogic();
+  run("state.profile.interestedLocations=['Pune, India']; state.profile.location='Mumbai'; state.profile.email='private@example.org'");
+  assert.equal(run("directSearchTerms('Data analyst jobs').location"),'Pune');
+  assert.equal(run("directSearchTerms(resolveFollowup('freshers','Data analyst in Pune')).location"),'Pune');
+  const links=run("directSearchLinks(directSearchTerms('Find data analyst jobs in Bengaluru for freshers'))");
+  assert.match(links,/www.naukri.com\/data-analyst-jobs-in-bangalore/);
+  assert.match(links,/wellfound.com\/role\/l\/data-analyst\/bangalore/);
+  assert.match(links,/instahyre.com\/search-jobs\/\?skills=Data%20Analyst&amp;location=bangalore/);
+  assert.match(links,/weekday.works\/jobs\/data-analyst-fresher-jobs-in-bangalore/);
+  assert.doesNotMatch(links,/private|Mumbai|Pune/);
+  assert.equal(run("directSearchTerms(resolveFollowup('in Mumbai','Data analyst in Pune')).location"),'Mumbai');
+});
+
+test('direct links stay on the four sites even for malformed role and location text', () => {
+  const run=browserLogic();
+  const links=run(`directSearchLinks({role:'"><script>alert(1)</script>',location:'//example.com'})`);
+  assert.doesNotMatch(links,/<script>/);
+  assert.deepEqual([...links.matchAll(/href="([^"]+)"/g)].map(m=>new URL(m[1]).hostname),
+    ['www.naukri.com','wellfound.com','www.instahyre.com','www.weekday.works']);
+});

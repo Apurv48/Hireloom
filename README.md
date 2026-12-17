@@ -56,7 +56,7 @@ Known gaps: no email-change flow, no "change password" form for users who are al
 
 ## Job search
 
-No listing source is connected. Hireloom no longer crawls employer sites, builds or downloads a listings index, or stores new search results. The old search endpoint returns HTTP 410 for older clients. Chat prompts remain part of the workspace. Existing chat history, saved jobs and tracked applications are preserved.
+Chat builds editable outbound search links for Naukri, Wellfound, Instahyre and Weekday. Links use the role and the first location from the prompt, falling back to preferred and then current location. The destination controls the results and may require sign-in or additional filtering. No API key is needed. Hireloom no longer crawls employer sites, builds or downloads a listings index, or stores new search results. The old search endpoint returns HTTP 410 for older clients. Chat prompts remain part of the workspace. Existing chat history, saved jobs and tracked applications are preserved.
 
 ## How Hireloom scores a CV against a job description
 
@@ -83,7 +83,7 @@ Review alternative qualifications, education equivalencies, unsupported credenti
 
 - Open **Saved** to revisit bookmarked roles, including after deleting the original chat.
 - Keep prompts and matching responses as ordered turns in the same chat; start a separate chat only with “New search.” Editing a prompt refreshes that turn and later follow-ups whose resolved searches change instead of adding a new prompt; “Refine with a new prompt” is the way to add a follow-up turn.
-- A short follow-up such as “only remote ones” or “in Pune” updates the mode or location of the previous search. The chat shows the resulting query. Rerunning a turn uses that turn’s saved query.
+- A short follow-up such as “only remote ones” or “in Pune” updates the mode or location of the previous search. The chat shows the resulting query. Rerunning restores the links for that turn. Inline role and location edits are temporary.
 - Search by voice with selectable English, German, Hindi, or English-Hindi recognition; review and edit the transcript before submitting a search.
 - Create an account and log in on any device (Supabase mode), or a local demo account whose password hash stays in this browser (default when Supabase is not configured).
 - Edit a candidate profile and preferences; add and remove skills.
